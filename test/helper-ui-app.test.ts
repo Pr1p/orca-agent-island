@@ -13,6 +13,10 @@ class FakeElement {
   type = ''
   tabIndex = 0
   innerHTML = ''
+  scrollTop = 0
+  scrollHeight = 0
+  clientHeight = 0
+  focused = false
   readonly style: Record<string, string> = {}
   readonly children: FakeElement[] = []
   private readonly attributes = new Map<string, string>()
@@ -49,6 +53,15 @@ class FakeElement {
   appendChild(child: FakeElement): FakeElement {
     this.children.push(child)
     return child
+  }
+
+  focus(): void {
+    this.focused = true
+  }
+
+  contains(node: FakeElement): boolean {
+    if (node === this) return true
+    return this.children.some((child) => child.contains(node))
   }
 
   addEventListener(type: string, listener: Listener): void {
@@ -1186,5 +1199,257 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
     app.sent.length = 0
     app.pointerMove(80, 30)
     expect(app.sent).toEqual([])
+  })
+})
+
+describe('helper app.js hover card incremental rendering and scroll preservation', () => {
+  const rowIds = (app: BootedApp): string[] =>
+    app.card.querySelectorAll('.row').map((row) => row.getAttribute('data-id') ?? '')
+
+  const rowFor = (app: BootedApp, id: string): FakeElement => {
+    const row = app.card.querySelectorAll('.row').find((entry) => entry.getAttribute('data-id') === id)
+    if (!row) throw new Error(`row ${id} not found`)
+    return row
+  }
+
+  const listFor = (app: BootedApp): FakeElement => {
+    const lists = app.card.querySelectorAll('.card-list')
+    expect(lists).toHaveLength(1)
+    return lists[0]
+  }
+
+  const snapshotWith = (
+    app: BootedApp,
+    items: Record<string, unknown>[],
+    overrides: Record<string, unknown> = {}
+  ): Record<string, unknown> => ({
+    ...(makePayload(app).snapshot as Record<string, unknown>),
+    items,
+    ...overrides
+  })
+
+  it('keeps the .card-list node, row nodes and scrollTop across no-op and partial pushes', () => {
+    const app = bootApp()
+    const items = Array.from({ length: 8 }, (_, index) =>
+      makeItem(`row-${index}`, { title: `任务 ${index}` })
+    )
+    app.applyState(itemsPayload(app, items, { expanded: true }))
+
+    const list = listFor(app)
+    list.scrollHeight = 1000
+    list.clientHeight = 300
+    list.scrollTop = 420
+    const initialRows = app.card.querySelectorAll('.row')
+    const initialById = new Map(initialRows.map((row) => [row.getAttribute('data-id'), row]))
+    expect(rowIds(app)).toEqual(items.map((item) => item.id))
+
+    // Same visible snapshot with a new seq/generatedAt: zero DOM rebuilds.
+    app.applyState(itemsPayload(app, items, {
+      expanded: true,
+      snapshot: snapshotWith(app, items, { seq: 2, generatedAt: app.clock.now + 1000 })
+    }))
+    expect(listFor(app)).toBe(list)
+    expect(list.scrollTop).toBe(420)
+    const afterNoop = app.card.querySelectorAll('.row')
+    expect(afterNoop).toHaveLength(initialRows.length)
+    afterNoop.forEach((row, index) => expect(row).toBe(initialRows[index]))
+
+    // Partial update: only row-3 changes; every other row keeps its node.
+    const updated = items.map((item) =>
+      item.id === 'row-3' ? { ...item, title: '更新后的任务 3' } : { ...item }
+    )
+    app.applyState(itemsPayload(app, updated, { expanded: true }))
+    expect(listFor(app)).toBe(list)
+    expect(list.scrollTop).toBe(420)
+    expect(rowIds(app)).toEqual(items.map((item) => item.id))
+    for (const item of items) {
+      if (item.id === 'row-3') {
+        expect(rowFor(app, 'row-3')).not.toBe(initialById.get('row-3'))
+        expect(rowFor(app, 'row-3').querySelector('.row-title')?.textContent).toBe('更新后的任务 3')
+      } else {
+        expect(rowFor(app, item.id as string)).toBe(initialById.get(item.id))
+      }
+    }
+
+    // Clamp to the effective scroll range after a content update.
+    list.scrollTop = 900
+    app.applyState(itemsPayload(app, updated.map((item) => ({ ...item, title: `${item.title}!` })), {
+      expanded: true
+    }))
+    expect(list.scrollTop).toBe(700)
+    list.scrollHeight = 500
+    list.scrollTop = 400
+    app.applyState(itemsPayload(app, updated.map((item) => ({ ...item, title: `${item.title}?` })), {
+      expanded: true
+    }))
+    expect(list.scrollTop).toBe(200)
+
+    // Environments without layout metrics keep the saved offset unchanged.
+    ;(list as unknown as { scrollHeight?: number }).scrollHeight = undefined
+    ;(list as unknown as { clientHeight?: number }).clientHeight = undefined
+    list.scrollTop = 260
+    app.applyState(itemsPayload(app, updated.map((item) => ({ ...item, title: `${item.title}#` })), {
+      expanded: true
+    }))
+    expect(list.scrollTop).toBe(260)
+  })
+
+  it('reconciles added, removed, updated and reordered rows by item id', () => {
+    const app = bootApp()
+    const a = makeItem('a', { title: '任务 a' })
+    const b = makeItem('b', { title: '任务 b' })
+    const c = makeItem('c', { title: '任务 c' })
+    app.applyState(itemsPayload(app, [a, b, c], { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 900
+    list.clientHeight = 300
+    list.scrollTop = 300
+    const rowA = rowFor(app, 'a')
+    const rowB = rowFor(app, 'b')
+    const rowC = rowFor(app, 'c')
+
+    // Reorder only: same nodes move, no content rebuild, scroll preserved.
+    app.applyState(itemsPayload(app, [c, a, b], { expanded: true }))
+    expect(listFor(app)).toBe(list)
+    expect(rowIds(app)).toEqual(['c', 'a', 'b'])
+    expect(rowFor(app, 'a')).toBe(rowA)
+    expect(rowFor(app, 'b')).toBe(rowB)
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(list.scrollTop).toBe(300)
+    // Reused row nodes keep their jump handler bound to the same item.
+    app.sent.length = 0
+    rowFor(app, 'c').dispatch('click', {})
+    expect(app.sent).toEqual([{ type: 'jump', id: 'c' }])
+
+    // Add d, remove b, update a, reorder to [d, a, c].
+    const d = makeItem('d', { title: '任务 d' })
+    const aUpdated = { ...a, title: '新任务 a' }
+    app.applyState(itemsPayload(app, [d, aUpdated, c], { expanded: true }))
+    expect(listFor(app)).toBe(list)
+    expect(rowIds(app)).toEqual(['d', 'a', 'c'])
+    expect(app.card.querySelectorAll('.row')).toHaveLength(3)
+    expect(list.children).toHaveLength(3)
+    expect(rowIds(app)).not.toContain('b')
+    expect(rowFor(app, 'd').querySelector('.row-title')?.textContent).toBe('任务 d')
+    expect(rowFor(app, 'a')).not.toBe(rowA)
+    expect(rowFor(app, 'a').querySelector('.row-title')?.textContent).toBe('新任务 a')
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(list.scrollTop).toBe(300)
+
+    // Priority sorting still determines order and keeps unchanged nodes.
+    const blocked = makeItem('urgent', { state: 'blocked', title: '需要你' })
+    const afterPriority = [d, aUpdated, c, blocked]
+    app.applyState(itemsPayload(app, afterPriority, { expanded: true }))
+    expect(rowIds(app)).toEqual(['urgent', 'd', 'a', 'c'])
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(list.scrollTop).toBe(300)
+  })
+
+  it('keeps collapse/expand boundaries clean without stale or duplicate lists', () => {
+    const app = bootApp()
+    const a = makeItem('a', { title: '任务 a' })
+    const b = makeItem('b', { title: '任务 b' })
+    const c = makeItem('c', { title: '任务 c' })
+    app.applyState(itemsPayload(app, [a, b, c], { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 900
+    list.clientHeight = 300
+    list.scrollTop = 250
+    const rowA = rowFor(app, 'a')
+    const rowC = rowFor(app, 'c')
+    expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-list'])
+
+    // Collapse hides the card but keeps the list node for reuse.
+    app.applyState(itemsPayload(app, [a, b, c], { expanded: false }))
+    expect(app.shell.getAttribute('data-expanded')).toBe('false')
+    expect(app.card.hidden).toBe(true)
+    expect(app.card.querySelectorAll('.card-list')).toHaveLength(1)
+
+    // Expand with a changed snapshot: reconcile in place, no stale rows.
+    const aUpdated = { ...a, title: '更新后的 A' }
+    const d = makeItem('d', { title: '任务 d' })
+    const next = [aUpdated, c, d]
+    app.applyState(itemsPayload(app, next, { expanded: true }))
+    expect(app.shell.getAttribute('data-expanded')).toBe('true')
+    expect(app.card.hidden).toBe(false)
+    expect(app.card.querySelectorAll('.card-list')).toHaveLength(1)
+    expect(listFor(app)).toBe(list)
+    expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-list'])
+    expect(rowIds(app)).toEqual(['a', 'c', 'd'])
+    expect(rowFor(app, 'a')).not.toBe(rowA)
+    expect(rowFor(app, 'a').querySelector('.row-title')?.textContent).toBe('更新后的 A')
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(list.scrollTop).toBe(250)
+
+    // Hover scroll offset survives a collapse/expand where the hidden scroller
+    // reports 0, and is still clamped to the current range.
+    list.scrollTop = 600
+    app.applyState(itemsPayload(app, next, { expanded: false }))
+    list.scrollTop = 0
+    app.applyState(itemsPayload(app, next, { expanded: true }))
+    expect(listFor(app)).toBe(list)
+    expect(list.scrollTop).toBe(600)
+    list.scrollTop = 580
+    app.applyState(itemsPayload(app, next, { expanded: false }))
+    list.scrollTop = 0
+    list.scrollHeight = 500
+    app.applyState(itemsPayload(app, next, { expanded: true }))
+    expect(list.scrollTop).toBe(200)
+
+    // Non-empty -> empty drops the list; empty -> non-empty creates a single
+    // fresh list with only the new rows.
+    app.applyState(itemsPayload(app, [], { expanded: true }))
+    expect(app.card.querySelectorAll('.card-list')).toHaveLength(0)
+    expect(app.card.querySelectorAll('.card-empty')).toHaveLength(1)
+    expect(app.card.querySelectorAll('.row')).toHaveLength(0)
+    expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-empty'])
+
+    app.applyState(itemsPayload(app, [makeItem('e'), makeItem('f')], { expanded: true }))
+    const freshList = listFor(app)
+    expect(freshList).not.toBe(list)
+    expect(app.card.querySelectorAll('.card-list')).toHaveLength(1)
+    expect(app.card.querySelectorAll('.card-empty')).toHaveLength(0)
+    expect(rowIds(app)).toEqual(['e', 'f'])
+    expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-list'])
+    expect(freshList.children).toHaveLength(2)
+  })
+})
+
+describe('helper app.js brand token resolution guard', () => {
+  it('rejects long malformed agent tokens quickly while keeping versioned brands', () => {
+    const app = bootApp()
+    const started = Date.now()
+    const items = [
+      // Long digit-ending tokens used to be handed to the suffix regex.
+      makeItem('huge-digit-end', { agent: `${'a'.repeat(20_000)}1` }),
+      // Long digit run followed by a letter (backtracking shape) must be
+      // rejected by the cheap trailing-digit guard before the regex.
+      makeItem('huge-backtrack-shape', { agent: `claude${'9'.repeat(20_000)}b` }),
+      makeItem('long-alias-prefix', { agent: `claude${'9'.repeat(20_000)}` }),
+      makeItem('huge-letters', { agent: 'a'.repeat(20_000) }),
+      // Regression: versioned suffix resolution still works.
+      makeItem('valid-versioned', { agent: 'claude2' }),
+      makeItem('valid-hyphenated', { agent: 'claude-code' })
+    ]
+    app.applyState(itemsPayload(app, items, { expanded: true }))
+    const elapsed = Date.now() - started
+    expect(elapsed).toBeLessThan(1000)
+
+    const rowFor = (id: string): FakeElement =>
+      app.card.querySelectorAll('.row').find((row) => row.getAttribute('data-id') === id)!
+    for (const id of [
+      'huge-digit-end',
+      'huge-backtrack-shape',
+      'long-alias-prefix',
+      'huge-letters'
+    ]) {
+      expect(rowFor(id).querySelector('.avatar-brand'), id).toBeNull()
+      expect(rowFor(id).querySelector('.avatar-brand-pending'), id).toBeNull()
+    }
+    expect(rowFor('valid-versioned').querySelector('.avatar-brand')).not.toBeNull()
+    expect(rowFor('valid-versioned').querySelector('.avatar-glyph')?.innerHTML).toContain(
+      '<svg class="brand-icon"'
+    )
+    expect(rowFor('valid-hyphenated').querySelector('.avatar-brand')).not.toBeNull()
   })
 })
