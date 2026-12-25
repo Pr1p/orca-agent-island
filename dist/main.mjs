@@ -1772,7 +1772,7 @@ function describeError(error) {
 // src/cli.ts
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { win32 as winPath } from "node:path";
+import { posix as posixPath, win32 as winPath } from "node:path";
 var OrcaCliError = class extends Error {
   constructor(code, message) {
     super(message);
@@ -1787,6 +1787,12 @@ function normalizePath(path2) {
 function bundledCliBesideApp(execPath, exists) {
   if (winPath.basename(execPath).toLowerCase() !== "orca.exe") return null;
   const candidate = winPath.join(winPath.dirname(execPath), "resources", "bin", "orca.exe");
+  return exists(candidate) ? candidate : null;
+}
+function bundledCliBesideMacApp(execPath, exists) {
+  const match = execPath.match(/^(.+?\.app)\/Contents(?:\/|$)/);
+  if (!match) return null;
+  const candidate = posixPath.join(match[1], "Contents", "Resources", "bin", "orca");
   return exists(candidate) ? candidate : null;
 }
 function cliFromWindowsCandidate(candidate, exists) {
@@ -1827,6 +1833,9 @@ function resolveOrcaCommand(options = {}) {
   if (platform === "win32") {
     const bundled = bundledCliBesideApp(execPath, exists);
     if (bundled) return { command: bundled, kind: "exe" };
+  } else if (platform === "darwin") {
+    const bundled = bundledCliBesideMacApp(execPath, exists);
+    if (bundled) return { command: bundled, kind: "exe" };
   }
   const names = platform === "win32" ? ["orca.exe", "orca.cmd", "orca"] : platform === "linux" ? ["orca-ide", "orca"] : ["orca"];
   for (const name of names) {
@@ -1840,6 +1849,18 @@ function resolveOrcaCommand(options = {}) {
     const localAppData = env.LOCALAPPDATA ?? "";
     const fallback = localAppData ? winPath.join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe") : "";
     if (fallback && exists(fallback)) return { command: fallback, kind: "exe" };
+  } else if (platform === "darwin") {
+    const home = (env.HOME ?? "").trim();
+    const fallbacks = [
+      "/Applications/Orca.app/Contents/Resources/bin/orca",
+      ...home ? [posixPath.join(home, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca")] : [],
+      "/opt/homebrew/bin/orca",
+      "/usr/local/bin/orca",
+      ...home ? [posixPath.join(home, ".local", "bin", "orca")] : []
+    ];
+    for (const fallback of fallbacks) {
+      if (exists(fallback)) return { command: fallback, kind: "exe" };
+    }
   }
   throw new OrcaCliError(
     "cli_not_found",

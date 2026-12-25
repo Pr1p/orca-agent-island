@@ -339,7 +339,11 @@ describe('helper app.js drag lifecycle (production script)', () => {
       app.sent.length = 0
       app.windowEvent(variant, { pointerId: 1 })
       app.pointerMove(120, 120)
-      expect(app.sent, `${variant} cleared`).toEqual([])
+      if (variant === 'blur') {
+        expect(app.sent, `${variant} cleared`).toEqual([])
+      } else {
+        expect(app.sent, `${variant} emits drag_end and clears`).toEqual([{ type: 'drag_end' }])
+      }
     }
   })
 })
@@ -695,7 +699,11 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
     app.pointerDown(slot)
     app.pointerMove(14, 10)
     app.pointerUp()
-    expect(app.sent).toHaveLength(2)
+    expect(app.sent).toEqual([
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' },
+      { type: 'drag_end' }
+    ])
     app.sent.length = 0
     app.pointerDown(slot)
     app.pointerMove(11, 10)

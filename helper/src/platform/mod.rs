@@ -21,6 +21,7 @@ pub enum UserEvent {
     StdinEof,
     Ipc(String),
     PollOrca,
+    ScreenChanged,
     Tick,
     WebViewFailed(String),
 }
