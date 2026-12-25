@@ -5,6 +5,21 @@ import { describe, expect, it } from 'vitest'
 
 type Listener = (event: Record<string, unknown>) => void
 
+type FocusOptions = { preventScroll?: boolean }
+
+interface FakeFocusCall {
+  element: FakeElement
+  options: FocusOptions | undefined
+}
+
+interface FakeDocumentHost {
+  activeElement: FakeElement | null
+  focusHook: ((element: FakeElement, options?: FocusOptions) => void) | null
+  rejectFocusOptions: boolean
+  focusLog: FakeFocusCall[]
+  onElementRemoved(node: FakeElement): void
+}
+
 class FakeElement {
   readonly tagName: string
   className = ''
@@ -19,12 +34,14 @@ class FakeElement {
   focused = false
   readonly style: Record<string, string> = {}
   readonly children: FakeElement[] = []
+  private host: FakeDocumentHost | null
   private readonly attributes = new Map<string, string>()
   private readonly listeners = new Map<string, Listener[]>()
   private text = ''
 
-  constructor(tagName: string) {
+  constructor(tagName: string, host: FakeDocumentHost | null = null) {
     this.tagName = tagName
+    this.host = host
   }
 
   get textContent(): string {
@@ -33,6 +50,9 @@ class FakeElement {
 
   set textContent(value: string) {
     this.text = String(value)
+    for (const child of [...this.children]) {
+      this.host?.onElementRemoved(child)
+    }
     this.children.length = 0
   }
 
@@ -51,12 +71,50 @@ class FakeElement {
   }
 
   appendChild(child: FakeElement): FakeElement {
+    const existing = this.children.indexOf(child)
+    if (existing >= 0) this.children.splice(existing, 1)
     this.children.push(child)
+    child.host = this.host
     return child
   }
 
-  focus(): void {
+  insertBefore(child: FakeElement, ref: FakeElement | null): FakeElement {
+    if (ref !== null && !this.children.includes(ref)) {
+      throw new Error('insertBefore reference is not a child')
+    }
+    const existing = this.children.indexOf(child)
+    if (existing >= 0) this.children.splice(existing, 1)
+    if (ref === null) {
+      this.children.push(child)
+    } else {
+      const index = this.children.indexOf(ref)
+      this.children.splice(index, 0, child)
+    }
+    child.host = this.host
+    return child
+  }
+
+  removeChild(child: FakeElement): FakeElement {
+    const index = this.children.indexOf(child)
+    if (index < 0) {
+      throw new Error('removeChild target is not a child')
+    }
+    this.children.splice(index, 1)
+    this.host?.onElementRemoved(child)
+    return child
+  }
+
+  focus(options?: FocusOptions): void {
+    if (this.host?.rejectFocusOptions && options && options.preventScroll) {
+      throw new TypeError('focus options are not supported')
+    }
     this.focused = true
+    const host = this.host
+    if (host) {
+      host.activeElement = this
+      host.focusLog.push({ element: this, options })
+      if (host.focusHook) host.focusHook(this, options)
+    }
   }
 
   contains(node: FakeElement): boolean {
@@ -98,11 +156,19 @@ interface BootedApp {
   window: Record<string, unknown> & {
     __agentIsland: { applyState(payload: unknown): void; setAvatar(key: string, dataUri: string): boolean }
   }
-  document: { documentElement: FakeElement; getElementById(id: string): FakeElement | null }
+  document: {
+    documentElement: FakeElement
+    readonly activeElement: FakeElement | null
+    getElementById(id: string): FakeElement | null
+    createElement(tag: string): FakeElement
+  }
   shell: FakeElement
   capsule: FakeElement
   card: FakeElement
   toast: FakeElement
+  focusLog: FakeFocusCall[]
+  setFocusHook(fn: ((element: FakeElement, options?: FocusOptions) => void) | null): void
+  setFocusOptionsSupported(supported: boolean): void
   fireInterval(ms: number): void
   fireTimeout(ms: number): void
   pointerDown(target?: FakeElement): void
@@ -114,14 +180,26 @@ interface BootedApp {
 
 function bootApp(): BootedApp {
   const source = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/app.js'), 'utf8')
-  const shell = new FakeElement('div')
+  const docHost: FakeDocumentHost = {
+    activeElement: null,
+    focusHook: null,
+    rejectFocusOptions: false,
+    focusLog: [],
+    onElementRemoved(node: FakeElement): void {
+      const active = docHost.activeElement
+      if (active && (active === node || node.contains(active))) {
+        docHost.activeElement = null
+      }
+    }
+  }
+  const shell = new FakeElement('div', docHost)
   shell.className = 'shell'
-  const card = new FakeElement('div')
+  const card = new FakeElement('div', docHost)
   card.className = 'card'
   card.hidden = true
-  const capsule = new FakeElement('div')
+  const capsule = new FakeElement('div', docHost)
   capsule.className = 'capsule'
-  const toast = new FakeElement('div')
+  const toast = new FakeElement('div', docHost)
   toast.className = 'toast'
   toast.hidden = true
   // Mirror the real index.html structure so shell-scoped queries find the
@@ -129,7 +207,7 @@ function bootApp(): BootedApp {
   shell.appendChild(capsule)
   shell.appendChild(card)
   shell.appendChild(toast)
-  const documentElement = new FakeElement('html')
+  const documentElement = new FakeElement('html', docHost)
   const byId = new Map<string, FakeElement>([
     ['shell', shell],
     ['card', card],
@@ -138,8 +216,11 @@ function bootApp(): BootedApp {
   ])
   const document = {
     documentElement,
+    get activeElement(): FakeElement | null {
+      return docHost.activeElement
+    },
     getElementById: (id: string): FakeElement | null => byId.get(id) ?? null,
-    createElement: (tag: string): FakeElement => new FakeElement(tag)
+    createElement: (tag: string): FakeElement => new FakeElement(tag, docHost)
   }
   const sent: Record<string, unknown>[] = []
   const windowListeners = new Map<string, Listener[]>()
@@ -230,6 +311,13 @@ function bootApp(): BootedApp {
     capsule,
     card,
     toast,
+    focusLog: docHost.focusLog,
+    setFocusHook: (fn): void => {
+      docHost.focusHook = fn
+    },
+    setFocusOptionsSupported: (supported): void => {
+      docHost.rejectFocusOptions = !supported
+    },
     fireInterval,
     fireTimeout,
     pointerDown,
@@ -1267,7 +1355,8 @@ describe('helper app.js hover card incremental rendering and scroll preservation
         expect(rowFor(app, 'row-3')).not.toBe(initialById.get('row-3'))
         expect(rowFor(app, 'row-3').querySelector('.row-title')?.textContent).toBe('更新后的任务 3')
       } else {
-        expect(rowFor(app, item.id as string)).toBe(initialById.get(item.id))
+        const id = item.id as string
+        expect(rowFor(app, id)).toBe(initialById.get(id))
       }
     }
 
@@ -1412,6 +1501,211 @@ describe('helper app.js hover card incremental rendering and scroll preservation
     expect(rowIds(app)).toEqual(['e', 'f'])
     expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-list'])
     expect(freshList.children).toHaveLength(2)
+  })
+
+  it('uses the real DOM insertBefore and removeChild branches for reorder, add and remove', () => {
+    const app = bootApp()
+    const a = makeItem('a', { title: '任务 a' })
+    const b = makeItem('b', { title: '任务 b' })
+    const c = makeItem('c', { title: '任务 c' })
+    app.applyState(itemsPayload(app, [a, b, c], { expanded: true }))
+    const list = listFor(app)
+    expect(typeof list.insertBefore).toBe('function')
+    expect(typeof list.removeChild).toBe('function')
+
+    let insertCalls = 0
+    let removeCalls = 0
+    const originalInsert = list.insertBefore.bind(list)
+    const originalRemove = list.removeChild.bind(list)
+    list.insertBefore = (child: FakeElement, ref: FakeElement | null): FakeElement => {
+      insertCalls += 1
+      return originalInsert(child, ref)
+    }
+    list.removeChild = (child: FakeElement): FakeElement => {
+      removeCalls += 1
+      return originalRemove(child)
+    }
+    const rowA = rowFor(app, 'a')
+    const rowB = rowFor(app, 'b')
+    const rowC = rowFor(app, 'c')
+
+    // Pure reorder moves existing nodes through insertBefore only.
+    app.applyState(itemsPayload(app, [c, a, b], { expanded: true }))
+    expect(rowIds(app)).toEqual(['c', 'a', 'b'])
+    expect(rowFor(app, 'a')).toBe(rowA)
+    expect(rowFor(app, 'b')).toBe(rowB)
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(insertCalls).toBeGreaterThan(0)
+    expect(removeCalls).toBe(0)
+
+    // Replacing a row and removing another exercises both branches.
+    insertCalls = 0
+    removeCalls = 0
+    const d = makeItem('d', { title: '任务 d' })
+    app.applyState(itemsPayload(app, [{ ...a, title: '新 a' }, c, d], { expanded: true }))
+    expect(rowIds(app)).toEqual(['a', 'c', 'd'])
+    expect(insertCalls).toBeGreaterThan(0)
+    expect(removeCalls).toBeGreaterThan(0)
+    expect(list.children).toHaveLength(3)
+  })
+
+  it('restores focus with preventScroll and reasserts scrollTop after focus moves', () => {
+    const app = bootApp()
+    const items = Array.from({ length: 12 }, (_, index) =>
+      makeItem(`row-${index}`, { title: `任务 ${index}` })
+    )
+    app.applyState(itemsPayload(app, items, { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 1200
+    list.clientHeight = 300
+    list.scrollTop = 480
+
+    // Focus an offscreen row; the next update rebuilds it as a new node.
+    const focusedBefore = rowFor(app, 'row-10')
+    focusedBefore.focus()
+    expect(app.document.activeElement).toBe(focusedBefore)
+    expect(app.focusLog).toHaveLength(1)
+    expect(app.focusLog[0].element).toBe(focusedBefore)
+    app.focusLog.length = 0
+
+    // Simulate a runtime that scrolls the scroller toward the focused row even
+    // when asked not to; the app must put scrollTop back afterward.
+    app.setFocusHook(() => {
+      list.scrollTop = 0
+    })
+    const updated = items.map((item) =>
+      item.id === 'row-10' ? { ...item, title: '更新后的任务 10' } : item
+    )
+    app.applyState(itemsPayload(app, updated, { expanded: true }))
+
+    const replacement = rowFor(app, 'row-10')
+    expect(replacement).not.toBe(focusedBefore)
+    expect(replacement.querySelector('.row-title')?.textContent).toBe('更新后的任务 10')
+    expect(app.document.activeElement).toBe(replacement)
+    expect(app.focusLog).toHaveLength(1)
+    expect(app.focusLog[0].element).toBe(replacement)
+    expect(app.focusLog[0].options).toEqual({ preventScroll: true })
+    expect(list.scrollTop).toBe(480)
+
+    // The post-focus offset (not the 0 the runtime tried to apply) is what the
+    // collapse/expand memory keeps.
+    app.setFocusHook(null)
+    app.applyState(itemsPayload(app, updated, { expanded: false }))
+    list.scrollTop = 0
+    app.applyState(itemsPayload(app, updated, { expanded: true }))
+    expect(list.scrollTop).toBe(480)
+  })
+
+  it('falls back to plain focus when focus options are rejected and still restores scroll', () => {
+    const app = bootApp()
+    const items = Array.from({ length: 10 }, (_, index) =>
+      makeItem(`row-${index}`, { title: `任务 ${index}` })
+    )
+    app.applyState(itemsPayload(app, items, { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 1000
+    list.clientHeight = 300
+    list.scrollTop = 360
+    rowFor(app, 'row-8').focus()
+    app.focusLog.length = 0
+    app.setFocusOptionsSupported(false)
+    app.setFocusHook(() => {
+      list.scrollTop = 0
+    })
+
+    const updated = items.map((item) =>
+      item.id === 'row-8' ? { ...item, title: '回退焦点任务 8' } : item
+    )
+    app.applyState(itemsPayload(app, updated, { expanded: true }))
+
+    const replacement = rowFor(app, 'row-8')
+    expect(replacement.querySelector('.row-title')?.textContent).toBe('回退焦点任务 8')
+    expect(app.document.activeElement).toBe(replacement)
+    expect(app.focusLog).toHaveLength(1)
+    expect(app.focusLog[0].element).toBe(replacement)
+    expect(app.focusLog[0].options).toBeUndefined()
+    expect(list.scrollTop).toBe(360)
+  })
+
+  it('reuses duplicate-id rows FIFO and keeps focus on the matching duplicate', () => {
+    const app = bootApp()
+    const d1 = makeItem('dup', { title: '重复 1' })
+    const d2 = makeItem('dup', { title: '重复 2' })
+    const other = makeItem('other', { title: '其他' })
+    app.applyState(itemsPayload(app, [d1, d2, other], { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 900
+    list.clientHeight = 300
+    list.scrollTop = 240
+
+    const dupRows = (): FakeElement[] =>
+      app.card.querySelectorAll('.row').filter((row) => row.getAttribute('data-id') === 'dup')
+    const initial = dupRows()
+    expect(initial).toHaveLength(2)
+    expect(initial.map((row) => row.querySelector('.row-title')?.textContent)).toEqual(['重复 1', '重复 2'])
+    const [dup1, dup2] = initial
+    const otherNode = rowFor(app, 'other')
+
+    // No-op push reuses both duplicate rows in FIFO order.
+    app.applyState(itemsPayload(app, [d1, d2, other], { expanded: true }))
+    const afterNoop = dupRows()
+    expect(afterNoop).toHaveLength(2)
+    expect(afterNoop[0]).toBe(dup1)
+    expect(afterNoop[1]).toBe(dup2)
+    expect(rowFor(app, 'other')).toBe(otherNode)
+    expect(list.scrollTop).toBe(240)
+
+    // Updating the first duplicate replaces only that row.
+    const d1Updated = { ...d1, title: '重复 1 更新' }
+    app.applyState(itemsPayload(app, [d1Updated, d2, other], { expanded: true }))
+    const afterFirstUpdate = dupRows()
+    expect(afterFirstUpdate).toHaveLength(2)
+    expect(afterFirstUpdate[0]).not.toBe(dup1)
+    expect(afterFirstUpdate[0].querySelector('.row-title')?.textContent).toBe('重复 1 更新')
+    expect(afterFirstUpdate[1]).toBe(dup2)
+    expect(list.scrollTop).toBe(240)
+
+    // Focus on the second duplicate stays on that node when the first changes.
+    dup2.focus()
+    app.focusLog.length = 0
+    app.setFocusHook(() => {
+      list.scrollTop = 0
+    })
+    const d1Third = { ...d1, title: '重复 1 再次更新' }
+    app.applyState(itemsPayload(app, [d1Third, d2, other], { expanded: true }))
+    expect(dupRows()[1]).toBe(dup2)
+    expect(app.document.activeElement).toBe(dup2)
+    expect(app.focusLog).toHaveLength(0)
+    expect(list.scrollTop).toBe(240)
+
+    // Focus on the first duplicate follows its replacement, never its sibling.
+    app.setFocusHook(null)
+    const firstNow = dupRows()[0]
+    firstNow.focus()
+    app.focusLog.length = 0
+    app.setFocusHook(() => {
+      list.scrollTop = 0
+    })
+    const d1Fourth = { ...d1, title: '重复 1 第四次' }
+    app.applyState(itemsPayload(app, [d1Fourth, d2, other], { expanded: true }))
+    const afterFourth = dupRows()
+    expect(afterFourth[0]).not.toBe(firstNow)
+    expect(afterFourth[1]).toBe(dup2)
+    expect(app.document.activeElement).toBe(afterFourth[0])
+    expect(app.focusLog).toHaveLength(1)
+    expect(app.focusLog[0].element).toBe(afterFourth[0])
+    expect(app.focusLog[0].options).toEqual({ preventScroll: true })
+    expect(list.scrollTop).toBe(240)
+
+    // Removing the focused duplicate clears focus instead of moving it to the
+    // surviving sibling with the same id.
+    app.setFocusHook(null)
+    dup2.focus()
+    app.focusLog.length = 0
+    app.applyState(itemsPayload(app, [d1Fourth, other], { expanded: true }))
+    expect(dupRows()).toHaveLength(1)
+    expect(app.document.activeElement).toBeNull()
+    expect(app.focusLog).toHaveLength(0)
   })
 })
 

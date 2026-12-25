@@ -161,8 +161,12 @@ impl Engine {
             card_side,
         );
         let signature = visible_state_signature(&payload);
-        if self.last_ui_signature.as_deref() == Some(signature.as_str()) {
-            return None;
+        if let (Some(last), Some(current)) =
+            (self.last_ui_signature.as_deref(), signature.as_deref())
+        {
+            if last == current {
+                return None;
+            }
         }
         let script = apply_state_script_with_card_side(
             &self.state,
@@ -170,7 +174,9 @@ impl Engine {
             self.snapshot_received_at_ms,
             card_side,
         );
-        self.last_ui_signature = Some(signature);
+        // `None` means the payload could not be serialized for comparison; it
+        // is never cached, so the next call also pushes unconditionally.
+        self.last_ui_signature = signature;
         Some(script)
     }
 
@@ -344,7 +350,7 @@ impl Engine {
 /// so drift there is not a visible change either. Everything else (config,
 /// theme, metrics, card side, expansion, visibility, counts and item order,
 /// content and state) stays in the signature.
-fn visible_state_signature(payload: &Value) -> String {
+fn visible_state_signature(payload: &Value) -> Option<String> {
     let mut normalized = payload.clone();
     if let Some(object) = normalized.as_object_mut() {
         object.remove("receivedAtLocal");
@@ -367,7 +373,7 @@ fn visible_state_signature(payload: &Value) -> String {
             }
         }
     }
-    serde_json::to_string(&normalized).unwrap_or_default()
+    serde_json::to_string(&normalized).ok()
 }
 
 #[cfg(test)]
@@ -1022,5 +1028,39 @@ mod tests {
         assert!(fx.ui && fx.page_ready);
         assert!(engine.ui_script(40.0).is_some());
         assert!(engine.ui_script(41.0).is_none());
+    }
+
+    #[test]
+    fn visible_signature_is_optional_and_strips_only_volatile_fields() {
+        let payload = serde_json::json!({
+            "theme": "dark",
+            "receivedAtLocal": 1.5,
+            "snapshot": {
+                "seq": 4,
+                "generatedAt": 100.0,
+                "counts": { "total": 1 },
+                "items": [
+                    { "id": "done", "state": "done", "elapsedMs": 10.0, "title": "x" },
+                    { "id": "work", "state": "working", "elapsedMs": 10.0, "title": "y" }
+                ]
+            }
+        });
+        let signature = visible_state_signature(&payload).expect("signature");
+        let parsed: Value = serde_json::from_str(&signature).unwrap();
+        assert!(parsed.get("receivedAtLocal").is_none());
+        assert!(parsed["snapshot"].get("seq").is_none());
+        assert!(parsed["snapshot"].get("generatedAt").is_none());
+        assert!(parsed["snapshot"]["items"][0].get("elapsedMs").is_none());
+        assert_eq!(parsed["snapshot"]["items"][1]["elapsedMs"], 10.0);
+
+        let mut volatile = payload.clone();
+        volatile["receivedAtLocal"] = serde_json::json!(99.0);
+        volatile["snapshot"]["seq"] = serde_json::json!(5);
+        volatile["snapshot"]["generatedAt"] = serde_json::json!(200.0);
+        volatile["snapshot"]["items"][0]["elapsedMs"] = serde_json::json!(555.0);
+        assert_eq!(visible_state_signature(&volatile), Some(signature.clone()));
+
+        volatile["snapshot"]["items"][1]["elapsedMs"] = serde_json::json!(20.0);
+        assert_ne!(visible_state_signature(&volatile), Some(signature));
     }
 }

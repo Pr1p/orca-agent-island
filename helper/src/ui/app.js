@@ -1209,10 +1209,10 @@
     return null;
   }
 
-  function rowForId(rows, id) {
-    for (var i = 0; i < rows.length; i += 1) {
-      if (rows[i].getAttribute('data-id') === id) {
-        return rows[i];
+  function replacementForRow(replacements, row) {
+    for (var i = 0; i < replacements.length; i += 1) {
+      if (replacements[i].from === row) {
+        return replacements[i].to;
       }
     }
     return null;
@@ -1228,20 +1228,22 @@
     var rowsById = Object.create(null);
     for (var i = 0; i < existing.length; i += 1) {
       var existingId = existing[i].getAttribute('data-id');
-      if (typeof existingId === 'string' && !hasOwn(rowsById, existingId)) {
-        rowsById[existingId] = existing[i];
+      if (typeof existingId !== 'string') {
+        continue;
       }
+      if (!hasOwn(rowsById, existingId)) {
+        rowsById[existingId] = [];
+      }
+      rowsById[existingId].push(existing[i]);
     }
 
     var desired = [];
+    var replacements = [];
     for (var j = 0; j < items.length; j += 1) {
       var item = items[j];
       var signature = rowSignature(item);
-      var reusable = hasOwn(rowsById, item.id) ? rowsById[item.id] : null;
-      if (reusable) {
-        // Duplicate ids in one snapshot still get distinct nodes.
-        rowsById[item.id] = undefined;
-      }
+      var queue = hasOwn(rowsById, item.id) ? rowsById[item.id] : null;
+      var reusable = queue && queue.length > 0 ? queue.shift() : null;
       if (reusable && reusable.__rowSignature === signature) {
         desired.push(reusable);
         continue;
@@ -1249,6 +1251,9 @@
       var row = buildRow(item);
       row.__rowSignature = signature;
       desired.push(row);
+      if (reusable) {
+        replacements.push({ from: reusable, to: row });
+      }
     }
 
     var mutated = false;
@@ -1271,8 +1276,7 @@
     if (focusedRow) {
       var focusTarget = desired.indexOf(focusedRow) >= 0 ? focusedRow : null;
       if (!focusTarget) {
-        var focusedId = focusedRow.getAttribute('data-id');
-        focusTarget = typeof focusedId === 'string' ? rowForId(desired, focusedId) : null;
+        focusTarget = replacementForRow(replacements, focusedRow);
       }
       if (focusTarget && typeof focusTarget.focus === 'function') {
         var activeNow = typeof document !== 'undefined' ? document.activeElement : null;
@@ -1281,7 +1285,17 @@
           (activeNow === focusTarget ||
             (typeof focusTarget.contains === 'function' && focusTarget.contains(activeNow)));
         if (!stillFocused) {
-          focusTarget.focus();
+          try {
+            focusTarget.focus({ preventScroll: true });
+          } catch (err) {
+            focusTarget.focus();
+          }
+          // A runtime that ignores `preventScroll` (or the fallback above) can
+          // pull the scroller toward the restored row; re-assert the offset so
+          // focus restoration never moves the list or poisons cardScrollMemory.
+          if (typeof targetScrollTop === 'number' && isFinite(targetScrollTop)) {
+            restoreListScroll(list, targetScrollTop);
+          }
         }
       }
     }
