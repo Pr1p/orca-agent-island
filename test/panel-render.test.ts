@@ -1,0 +1,1214 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import {
+  PANEL_FOOTER_HTML,
+  PANEL_SLOT_IDS,
+  itemRowSignature,
+  keyedItemRowSnapshots,
+  normalizePanelSectionHtml,
+  panelItemGroups,
+  panelSectionSignature,
+  planKeyedItemRows,
+  planPanelSlotUpdates,
+  renderAgentBrandSvg,
+  renderFatalNoOrca,
+  renderFooter,
+  renderHelper,
+  renderLoading,
+  renderPanelSections,
+  renderPanelSkeleton,
+  renderView,
+  type PanelNotice
+} from '../src/panel/render'
+import { reconcileChildOrder } from '../src/panel/reconcile'
+import type { HelperStatusView, IslandItemView, IslandStateView } from '../src/types'
+import {
+  allElements,
+  byClass,
+  byId,
+  parseHtml,
+  textAndAttrs,
+  textOf,
+  type DomNode
+} from './helpers/html'
+
+const NOW = 1_700_000_100_000
+
+function xss(key: string): string {
+  return `<img src=x onerror="window.__xss_${key}=1"><script>window.__xss_${key}=2</script>`
+}
+
+const FORBIDDEN_TAGS = new Set([
+  'img',
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'link',
+  'meta',
+  'base',
+  'form'
+])
+const FORBIDDEN_ATTRS = new Set(['src', 'href', 'srcdoc', 'formaction', 'action'])
+
+function assertSafeDom(root: DomNode, html: string): void {
+  const elements = allElements(root)
+  expect(elements.length).toBeGreaterThan(0)
+  for (const el of elements) {
+    expect(FORBIDDEN_TAGS.has(el.tag ?? ''), `forbidden tag <${el.tag}>`).toBe(false)
+    for (const [name, value] of Object.entries(el.attrs)) {
+      expect(name.startsWith('on'), `event-handler attr ${name} on <${el.tag}>`).toBe(false)
+      expect(FORBIDDEN_ATTRS.has(name), `forbidden attr ${name} on <${el.tag}>`).toBe(false)
+      expect(value.toLowerCase().includes('javascript:'), `javascript: URL in ${name}`).toBe(false)
+    }
+  }
+  expect(html).not.toContain('http://')
+  expect(html).not.toContain('https://')
+}
+
+function evilState(): IslandStateView {
+  const item: IslandItemView = {
+    id: xss('id'),
+    kind: 'bot',
+    source: 'bot_item',
+    state: 'done',
+    unread: true,
+    title: xss('title'),
+    subtitle: xss('subtitle'),
+    agent: xss('agent'),
+    workspaceId: 'ws-1',
+    workspaceName: xss('workspace'),
+    terminalId: 'term-1',
+    question: xss('question'),
+    botName: xss('botName'),
+    itemNumber: xss('itemNumber') as unknown as number,
+    messageCount: xss('messageCount') as unknown as number,
+    tokens: 1234,
+    elapsedMs: 1000,
+    startedAt: NOW - 1000,
+    updatedAt: NOW - 1000,
+    finishedAt: NOW,
+    target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-1' }
+  }
+  const helper: HelperStatusView = {
+    phase: xss('phase') as unknown as HelperStatusView['phase'],
+    platform: 'win32-x64',
+    supported: true,
+    version: xss('version'),
+    binaryPath: xss('binaryPath'),
+    source: 'cache',
+    cached: true,
+    customPath: '',
+    manifestReady: true,
+    manifestDigest: xss('manifest'),
+    running: true,
+    pid: xss('pid') as unknown as number,
+    readyAt: NOW - 1000,
+    helperVersion: xss('helperVersion'),
+    summary: xss('summary'),
+    lastError: {
+      code: xss('code'),
+      title: xss('errorTitle'),
+      message: xss('errorMsg'),
+      unsignedGuidance: true,
+      steps: [xss('step')],
+      detail: xss('detail'),
+      at: NOW
+    }
+  }
+  return {
+    generatedAt: NOW,
+    protocolVersion: xss('protocol') as unknown as number,
+    platform: 'win32-x64',
+    islandVisible: true,
+    degraded: true,
+    degradedReason: xss('degradedReason'),
+    counts: {
+      working: xss('working') as unknown as number,
+      blocked: 0,
+      waiting: 0,
+      done: 1,
+      failed: 0,
+      unreadDone: 1,
+      needsYou: xss('needsYou') as unknown as number,
+      total: xss('total') as unknown as number
+    },
+    items: [item],
+    helper,
+    helperVersion: xss('stateHelperVersion'),
+    settings: {
+      visibility: 'always',
+      dockEdge: 'right',
+      enableBotMonitor: true,
+      enableNotifications: true,
+      helperBinaryPath: xss('helperPath'),
+      islandScale: 1.15
+    },
+    customPosition: null,
+    botMonitor: {
+      enabled: true,
+      ok: false,
+      bots: xss('bots') as unknown as number,
+      needsYou: 0,
+      items: xss('botItems') as unknown as number,
+      lastPolledAt: xss('lastPolledAt') as unknown as number,
+      lastError: xss('botError'),
+      pollIntervalMs: 30_000,
+      throttled: true
+    }
+  }
+}
+
+const notice: PanelNotice = {
+  tone: 'danger',
+  text: xss('notice'),
+  seq: 3
+}
+
+describe('panel render XSS regression (production templates)', () => {
+  it('escapes every dynamic field in the full view and preserves malicious text literally', () => {
+    const state = evilState()
+    const pending = new Set([
+      'refresh',
+      'dismiss-all',
+      'toggle',
+      'visibility',
+      'dockEdge',
+      'botMonitor',
+      'notifications',
+      'helper-restart',
+      'path'
+    ])
+    const html = renderView(state, {
+      pending,
+      notice,
+      pathDraft: xss('pathDraft'),
+      pathDirty: true,
+      now: NOW
+    })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+
+    // Every payload must survive as literal text or a literal attribute value
+    // (never parsed into markup). This includes the full main template.
+    const combined = textAndAttrs(doc)
+    const keys = [
+      'protocol',
+      'notice',
+      'working',
+      'needsYou',
+      'total',
+      'title',
+      'subtitle',
+      'agent',
+      'workspace',
+      'question',
+      'botName',
+      'itemNumber',
+      'messageCount',
+      'id',
+      'phase',
+      'version',
+      'binaryPath',
+      'manifest',
+      'pid',
+      'helperVersion',
+      'summary',
+      'code',
+      'errorTitle',
+      'errorMsg',
+      'step',
+      'detail',
+      'pathDraft',
+      'botError'
+    ]
+    for (const key of keys) {
+      expect(combined, key).toContain(xss(key))
+    }
+
+    // When no draft is being typed, the saved custom path is rendered and escaped.
+    const savedPathHtml = renderView(
+      { ...state, settings: { ...state.settings, helperBinaryPath: xss('helperPath') } },
+      { pending, notice, pathDraft: null, pathDirty: false, now: NOW }
+    )
+    const savedPathDoc = parseHtml(savedPathHtml)
+    assertSafeDom(savedPathDoc, savedPathHtml)
+    expect(byId(savedPathDoc, 'helper-path-input')?.attrs.value).toBe(xss('helperPath'))
+    expect(textAndAttrs(savedPathDoc)).toContain(xss('helperPath'))
+
+    // Normal bot-monitor hint renders the bot/item counters and relative time.
+    const botOkHtml = renderView(
+      { ...state, botMonitor: { ...state.botMonitor, lastError: null } },
+      { pending, notice, pathDraft: xss('pathDraft'), now: NOW }
+    )
+    const botOkDoc = parseHtml(botOkHtml)
+    assertSafeDom(botOkDoc, botOkHtml)
+    expect(textAndAttrs(botOkDoc)).toContain(xss('bots'))
+    expect(textAndAttrs(botOkDoc)).toContain(xss('botItems'))
+    expect(textAndAttrs(botOkDoc)).toContain(xss('lastPolledAt'))
+    const relativeOk = allElements(botOkDoc).find((el) => 'data-relative-ts' in el.attrs)
+    expect(relativeOk?.attrs['data-relative-ts']).toBe(xss('lastPolledAt'))
+
+    // Targeted literal-text checks on the actual rendered elements.
+    expect(byClass(doc, 'item-title')[0].children.map(textOf).join('')).toBe(xss('title'))
+    expect(textOf(byClass(doc, 'item-question')[0])).toBe(xss('question'))
+    expect(textOf(byClass(doc, 'error-msg')[0])).toBe(xss('errorMsg'))
+    expect(textOf(byClass(doc, 'error-detail')[0])).toBe(xss('detail'))
+    expect(textOf(byClass(doc, 'notice-body')[0])).toBe(xss('notice'))
+    expect(textOf(byClass(doc, 'steps')[0])).toContain(xss('step'))
+    expect(textOf(byClass(doc, 'helper-summary')[0])).toBe(xss('summary'))
+    expect(textOf(byClass(doc, 'item-sub')[0])).toContain(xss('workspace'))
+    expect(textOf(byClass(doc, 'item-sub')[0])).toContain(xss('agent'))
+    expect(textOf(byClass(doc, 'item-sub')[0])).toContain(xss('subtitle'))
+    expect(textOf(byClass(doc, 'item-meta')[0])).toContain(xss('itemNumber'))
+    expect(textOf(byClass(doc, 'item-meta')[0])).toContain(xss('messageCount'))
+    expect(textOf(byClass(doc, 'item-title-row')[0])).toContain(xss('botName'))
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain(xss('protocol'))
+    expect(textOf(byClass(doc, 'banner-body')[0])).toContain('降级模式')
+    expect(textOf(byClass(doc, 'footer-note')[0])).toContain('零遥测')
+    expect(byClass(doc, 'kv-wide').map(textOf).join('\n')).toContain(xss('manifest'))
+    expect(byClass(doc, 'kv-wide').map(textOf).join('\n')).toContain(xss('binaryPath'))
+    expect(byClass(doc, 'pill').map(textOf).join('\n')).toContain(xss('pid'))
+    expect(byClass(doc, 'pill').map(textOf).join('\n')).toContain(xss('helperVersion'))
+    const pathInput = byId(doc, 'helper-path-input')
+    expect(pathInput).not.toBeNull()
+    expect(pathInput!.attrs.value).toBe(xss('pathDraft'))
+    expect(byClass(doc, 'field-hint').map(textOf).join('\n')).toContain('有未保存的修改')
+
+    // Malicious item id stays only in escaped data attributes.
+    const itemEl = byClass(doc, 'item')[0]
+    expect(itemEl.attrs['data-jump-id']).toBe(xss('id'))
+    const buttons = byClass(doc, 'item-actions')[0]
+    const actionButtons = allElements(buttons).filter((el) => el.tag === 'button')
+    expect(actionButtons.length).toBeGreaterThanOrEqual(2)
+    for (const button of actionButtons) {
+      expect(button.attrs['data-id']).toBe(xss('id'))
+    }
+    // No payload ran or became executable.
+    expect((globalThis as Record<string, unknown>).__xss_title).toBeUndefined()
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('<script')
+  })
+
+  it('escapes dynamic fields in non-running helper state, loading error and fatal template', () => {
+    const state = evilState()
+    const idle: IslandStateView = {
+      ...state,
+      helper: {
+        ...state.helper,
+        phase: 'error',
+        running: false,
+        pid: null,
+        helperVersion: null,
+        binaryPath: null,
+        manifestDigest: null,
+        manifestReady: false,
+        summary: xss('idleSummary'),
+        lastError: {
+          code: xss('idleCode'),
+          title: xss('idleTitle'),
+          message: xss('idleMsg'),
+          unsignedGuidance: false,
+          at: NOW
+        }
+      },
+      settings: { ...state.settings, helperBinaryPath: '' }
+    }
+    const helperHtml = renderHelper(idle, { pending: new Set(), pathDraft: xss('idlePath'), pathDirty: false })
+    const helperDoc = parseHtml(helperHtml)
+    assertSafeDom(helperDoc, helperHtml)
+    expect(textAndAttrs(helperDoc)).toContain(xss('idleSummary'))
+    expect(textAndAttrs(helperDoc)).toContain(xss('idleTitle'))
+    expect(textAndAttrs(helperDoc)).toContain(xss('idlePath'))
+    const download = allElements(helperDoc).find((el) => el.attrs['data-action'] === 'helper-download')
+    expect(download).toBeDefined()
+    expect(textOf(download!)).toContain('下载并启用桌面悬浮岛')
+    expect(byId(helperDoc, 'helper-path-input')?.attrs.value).toBe(xss('idlePath'))
+
+    const loadingHtml = renderLoading(false, xss('connectError'))
+    const loadingDoc = parseHtml(loadingHtml)
+    assertSafeDom(loadingDoc, loadingHtml)
+    expect(textOf(byClass(loadingDoc, 'fatal-text')[0])).toBe(xss('connectError'))
+
+    const spinnerHtml = renderLoading(true, null)
+    const spinnerDoc = parseHtml(spinnerHtml)
+    assertSafeDom(spinnerDoc, spinnerHtml)
+    expect(textOf(byClass(spinnerDoc, 'fatal-title')[0])).toContain('正在加载')
+
+    const emptyHtml = renderLoading(false, null)
+    const emptyDoc = parseHtml(emptyHtml)
+    assertSafeDom(emptyDoc, emptyHtml)
+    expect(textOf(byClass(emptyDoc, 'fatal-title')[0])).toContain('暂无状态')
+
+    const fatalHtml = renderFatalNoOrca()
+    const fatalDoc = parseHtml(fatalHtml)
+    assertSafeDom(fatalDoc, fatalHtml)
+    expect(textOf(byClass(fatalDoc, 'fatal-title')[0])).toContain('请在 Orca 中打开此控制台')
+  })
+
+  it('renders buttons/labels consistently when pending flags are empty', () => {
+    const state = evilState()
+    state.helper.running = false
+    state.helper.pid = null
+    state.helper.lastError = null
+    state.items = []
+    state.counts.unreadDone = 0
+    state.degraded = false
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    expect(byClass(doc, 'empty')[0]).toBeDefined()
+    expect(textOf(byClass(doc, 'empty')[0])).toContain('岛上很安静')
+    const buttons = allElements(doc).filter((el) => el.tag === 'button')
+    expect(buttons.some((b) => b.attrs['data-action'] === 'refresh' && !('disabled' in b.attrs))).toBe(true)
+    expect(buttons.some((b) => b.attrs['data-action'] === 'helper-download')).toBe(true)
+    expect(buttons.some((b) => b.attrs['data-action'] === 'helper-restart')).toBe(true)
+  })
+})
+
+
+// ---------------------------------------------------------------------------
+// Bot avatars, free-position reset and island-size slider
+// ---------------------------------------------------------------------------
+
+const SAFE_PNG_URI = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x24]).toString('base64')}`
+const SAFE_WEBP_URI = `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ').toString('base64')}`
+
+function assertSafeAvatarDom(root: DomNode, html: string): void {
+  const allowedImgAttrs = new Set(['class', 'src', 'alt', 'width', 'height', 'decoding'])
+  for (const el of allElements(root)) {
+    if (el.tag === 'img') {
+      expect(el.attrs.class).toBe('item-avatar-img')
+      for (const name of Object.keys(el.attrs)) {
+        expect(allowedImgAttrs.has(name), `unexpected img attr ${name}`).toBe(true)
+      }
+      expect(el.attrs.src).toMatch(/^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/)
+      expect((el.attrs.src ?? '').length).toBeLessThanOrEqual(220 * 1024)
+      expect(el.attrs.alt).toBe('')
+      continue
+    }
+    expect(FORBIDDEN_TAGS.has(el.tag ?? ''), `forbidden tag <${el.tag}>`).toBe(false)
+    for (const [name, value] of Object.entries(el.attrs)) {
+      expect(name.startsWith('on'), `event-handler attr ${name} on <${el.tag}>`).toBe(false)
+      expect(FORBIDDEN_ATTRS.has(name), `forbidden attr ${name} on <${el.tag}>`).toBe(false)
+      expect(value.toLowerCase().includes('javascript:'), `javascript: URL in ${name}`).toBe(false)
+    }
+  }
+  expect(html).not.toContain('http://')
+  expect(html).not.toContain('https://')
+}
+
+function stateWithItems(items: IslandItemView[], patch: Partial<IslandStateView> = {}): IslandStateView {
+  const base = evilState()
+  return {
+    ...base,
+    degraded: false,
+    degradedReason: null,
+    settings: { ...base.settings, islandScale: 0.8 },
+    items,
+    counts: { working: items.length, blocked: 0, waiting: 0, done: 0, failed: 0, unreadDone: 0, needsYou: 0, total: items.length },
+    ...patch
+  }
+}
+
+function botRow(overrides: Partial<IslandItemView>): IslandItemView {
+  return {
+    id: 'bot:item:writer:1',
+    kind: 'bot',
+    source: 'bot_item',
+    state: 'working',
+    unread: false,
+    title: 'Fictional task',
+    botName: 'Writer',
+    agent: 'claude',
+    startedAt: NOW - 1000,
+    updatedAt: NOW - 1000,
+    elapsedMs: 1000,
+    target: { type: 'bot_chat', bot: 'Writer', chatId: 'chat-1' },
+    ...overrides
+  }
+}
+
+describe('panel Bot avatars, custom position and island scale', () => {
+  it('renders strict raster avatars as 24px circular images with validated background and safe fallbacks', () => {
+    const items: IslandItemView[] = [
+      botRow({ id: 'bot:item:writer:1', avatarKey: 'mascot:A1', avatarBg: '#AaBbCc', avatarEmoji: '🦄' }),
+      botRow({ id: 'bot:item:writer:2', botName: 'Emoji Bot', avatarEmoji: '🤖' }),
+      botRow({ id: 'bot:item:writer:3', botName: 'Initial Bot', agent: 'mystery' })
+    ]
+    const html = renderView(
+      stateWithItems(items, { avatars: { 'mascot:A1': SAFE_PNG_URI, 'mascot:B2': SAFE_WEBP_URI } }),
+      { now: NOW }
+    )
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+
+    const avatars = byClass(doc, 'item-avatar')
+    expect(avatars).toHaveLength(3)
+    expect(avatars[0].attrs.style).toBe('background-color:#AaBbCc')
+    expect(textOf(avatars[0])).toBe('')
+    const img = allElements(avatars[0]).find((el) => el.tag === 'img')!
+    expect(img.attrs).toMatchObject({
+      class: 'item-avatar-img',
+      src: SAFE_PNG_URI,
+      alt: '',
+      width: '24',
+      height: '24',
+      decoding: 'sync'
+    })
+    expect('loading' in img.attrs).toBe(false)
+    expect(byClass(doc, 'item-avatar-emoji')).toHaveLength(1)
+    expect(textOf(avatars[1])).toBe('🤖')
+    expect(byClass(doc, 'item-avatar-initial')).toHaveLength(1)
+    expect(textOf(avatars[2])).toBe('I')
+    expect(byClass(doc, 'item-avatar-img')).toHaveLength(1)
+
+    // A WebP mapping also renders, and the image takes priority over emoji.
+    const webpHtml = renderView(
+      stateWithItems([botRow({ avatarKey: 'mascot:B2', avatarEmoji: '🦄' })], {
+        avatars: { 'mascot:B2': SAFE_WEBP_URI }
+      }),
+      { now: NOW }
+    )
+    const webpDoc = parseHtml(webpHtml)
+    assertSafeAvatarDom(webpDoc, webpHtml)
+    expect(allElements(webpDoc).find((el) => el.tag === 'img')?.attrs.src).toBe(SAFE_WEBP_URI)
+    expect(byClass(webpDoc, 'item-avatar-emoji')).toHaveLength(0)
+  })
+
+  it('rejects malicious avatar keys, backgrounds, emoji and data URIs', () => {
+    const badItems: IslandItemView[] = [
+      botRow({
+        id: 'bot:item:x:1',
+        avatarKey: xss('avatarKey'),
+        avatarBg: 'red;background:url(javascript:alert(1))',
+        avatarEmoji: xss('avatarEmoji').slice(0, 16)
+      }),
+      botRow({
+        id: 'bot:item:x:2',
+        avatarKey: 'mascot:A1',
+        avatarBg: '#112233" onmouseover="alert(1)',
+        avatarEmoji: '<b>💥</b>'
+      }),
+      botRow({
+        id: 'bot:item:x:3',
+        avatarKey: 'upload:v1:deadbeef',
+        avatarBg: '#12345g',
+        avatarEmoji: 'a\u0007b'
+      }),
+      botRow({
+        id: 'bot:item:x:4',
+        avatarKey: 'mascot:C3',
+        avatarEmoji: 'x'.repeat(17)
+      })
+    ]
+    const badAvatars = {
+      'mascot:A1': 'javascript:alert(1)',
+      'upload:v1:deadbeef': 'data:image/svg+xml;base64,PHN2Zz4=',
+      'mascot:C3': `data:image/png;base64,AAAA" onerror="alert(1)`,
+      'mascot:D4': 'https://example.invalid/a.webp',
+      'mascot:E5': 'data:image/png,rawbytes',
+      'mascot:F6': `data:image/png;base64,${'A'.repeat(220 * 1024)}`,
+      __proto__: null
+    } as unknown as Record<string, string>
+    Object.assign(badAvatars, { [xss('avatarKey')]: SAFE_PNG_URI })
+
+    const html = renderView(stateWithItems(badItems, { avatars: badAvatars }), { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('data:image/svg+xml')
+    expect(html).not.toContain('data:image/png;base64,AAAA')
+    expect(html).not.toContain('onmouseover')
+    expect(byClass(doc, 'item-avatar-img')).toHaveLength(0)
+    const avatars = byClass(doc, 'item-avatar')
+    expect(avatars).toHaveLength(4)
+    // Emoji avatars carry no attacker-controlled style; brand fallbacks use
+    // only their validated hex brand background.
+    expect(avatars[0].attrs.style).toBeUndefined()
+    expect(avatars[1].attrs.style).toBeUndefined()
+    for (const el of avatars.slice(2)) {
+      expect(el.attrs.style).toMatch(/^background-color:#[0-9A-F]{6}$/)
+    }
+    // Short markup-like emoji strings stay literal text (escaped in HTML), while
+    // invalid emoji fields fall back to the known Coding Agent brand SVG.
+    expect(textOf(avatars[0])).toBe(xss('avatarEmoji').slice(0, 16))
+    expect(textOf(avatars[1])).toBe('<b>💥</b>')
+    expect(avatars[2].attrs.class).toBe('item-avatar item-avatar-brand')
+    expect(avatars[3].attrs.class).toBe('item-avatar item-avatar-brand')
+    expect(allElements(avatars[2]).some((el) => el.tag === 'svg')).toBe(true)
+    // Non-object avatar maps degrade instead of throwing.
+    for (const avatars of [null, [], 'x', 3] as unknown as IslandStateView['avatars'][]) {
+      const fallbackHtml = renderView(stateWithItems(
+        [botRow({ avatarKey: 'mascot:A1', avatarEmoji: '🤖' })],
+        { avatars }
+      ), { now: NOW })
+      const fallbackDoc = parseHtml(fallbackHtml)
+      assertSafeAvatarDom(fallbackDoc, fallbackHtml)
+      expect(byClass(fallbackDoc, 'item-avatar-img')).toHaveLength(0)
+      expect(textOf(byClass(fallbackDoc, 'item-avatar')[0])).toBe('🤖')
+    }
+  })
+
+  it('shows the custom drag position hint and reset-centred control only when positioned', () => {
+    const positioned = renderView(
+      stateWithItems([botRow({})], { customPosition: { x: 123.4, y: -50.6 } }),
+      { now: NOW }
+    )
+    const doc = parseHtml(positioned)
+    assertSafeDom(doc, positioned)
+    expect(byClass(doc, 'setting-hint').map(textOf).join('\n')).toContain('当前为自定义拖拽位置（123, -51）')
+    const reset = allElements(doc).find((el) => el.attrs['data-action'] === 'reset-position')
+    expect(reset).toBeDefined()
+    expect(reset?.tag).toBe('button')
+    expect(textOf(reset!)).toBe('重置居中')
+    expect('disabled' in reset!.attrs).toBe(false)
+
+    const pendingDoc = parseHtml(
+      renderView(stateWithItems([botRow({})], { customPosition: { x: 123, y: -50 } }), {
+        now: NOW,
+        pending: new Set(['position-reset'])
+      })
+    )
+    const pendingReset = allElements(pendingDoc).find((el) => el.attrs['data-action'] === 'reset-position')
+    expect(pendingReset && 'disabled' in pendingReset.attrs).toBe(true)
+
+    const docked = renderView(stateWithItems([botRow({})], { customPosition: null }), { now: NOW })
+    const dockedDoc = parseHtml(docked)
+    expect(byClass(dockedDoc, 'setting-hint').map(textOf).join('\n')).not.toContain('自定义拖拽位置')
+    expect(allElements(dockedDoc).some((el) => el.attrs['data-action'] === 'reset-position')).toBe(false)
+  })
+
+  it('renders the island size slider with exact bounds, live readout and reset control', () => {
+    const defaultHtml = renderView(
+      stateWithItems([botRow({})], {
+        settings: { ...evilState().settings, islandScale: 0.8 }
+      }),
+      { now: NOW }
+    )
+    const defaultDoc = parseHtml(defaultHtml)
+    assertSafeDom(defaultDoc, defaultHtml)
+    const input = byId(defaultDoc, 'setting-islandScale')
+    expect(input).not.toBeNull()
+    expect(input!.tag).toBe('input')
+    expect(input!.attrs).toMatchObject({
+      class: 'range',
+      type: 'range',
+      min: '60',
+      max: '130',
+      step: '1',
+      value: '80',
+      'data-setting': 'islandScale',
+      'aria-label': '悬浮岛大小'
+    })
+    expect(textOf(byId(defaultDoc, 'setting-islandScale-value')!)).toBe('80%')
+    expect(allElements(defaultDoc).some((el) => el.attrs['data-action'] === 'reset-scale')).toBe(false)
+    expect(byClass(defaultDoc, 'setting-label').map(textOf)).toContain('悬浮岛大小')
+    expect(byClass(defaultDoc, 'setting-hint').map(textOf).join('\n')).toContain('60%–130%')
+
+    const customState = stateWithItems([botRow({})], {
+      settings: { ...evilState().settings, islandScale: 1.15 }
+    })
+    const customHtml = renderView(customState, { now: NOW })
+    const customDoc = parseHtml(customHtml)
+    assertSafeDom(customDoc, customHtml)
+    const customInput = byId(customDoc, 'setting-islandScale')!
+    expect(customInput.attrs.value).toBe('115')
+    expect(textOf(byId(customDoc, 'setting-islandScale-value')!)).toBe('115%')
+    const resetScale = allElements(customDoc).find((el) => el.attrs['data-action'] === 'reset-scale')
+    expect(resetScale).toBeDefined()
+    expect(resetScale?.tag).toBe('button')
+    expect(textOf(resetScale!)).toBe('重置')
+
+    for (const invalid of [0.2, 2.1, Number.NaN, '1.0' as unknown as number]) {
+      const invalidHtml = renderView(
+        stateWithItems([botRow({})], { settings: { ...evilState().settings, islandScale: invalid } }),
+        { now: NOW }
+      )
+      const invalidDoc = parseHtml(invalidHtml)
+      assertSafeDom(invalidDoc, invalidHtml)
+      expect(byId(invalidDoc, 'setting-islandScale')?.attrs.value, String(invalid)).toBe('80')
+      expect(textOf(byId(invalidDoc, 'setting-islandScale-value')!)).toBe('80%')
+      expect(allElements(invalidDoc).some((el) => el.attrs['data-action'] === 'reset-scale')).toBe(false)
+    }
+  })
+})
+
+describe('panel incremental skeleton, static agent brand avatars and slider precision', () => {
+  const AGENT_BRAND_AGENTS = [
+    'claude',
+    'codex',
+    'antigravity',
+    'gemini',
+    'deepseek',
+    'cursor',
+    'opencode',
+    'hermes',
+    'copilot',
+    'kimi',
+    'qwen'
+  ]
+  const AGENT_BRAND_COLORS: Record<string, string> = {
+    claude: '#D97757',
+    codex: '#10A37F',
+    deepseek: '#4D6BFE',
+    antigravity: '#2563EB',
+    gemini: '#4285F4',
+    cursor: '#18181B',
+    opencode: '#334155',
+    hermes: '#D97706',
+    copilot: '#24292F',
+    kimi: '#0EA5E9',
+    qwen: '#6366F1'
+  }
+
+  function relativeState(): IslandStateView {
+    const base = stateWithItems([botRow({ id: 'bot:item:writer:9', title: 'Alpha' })], {
+      customPosition: { x: 12, y: 34 },
+      settings: { ...evilState().settings, dockEdge: 'bottom', islandScale: 1.14 }
+    })
+    return {
+      ...base,
+      botMonitor: {
+        ...base.botMonitor,
+        enabled: true,
+        ok: true,
+        lastError: null,
+        lastPolledAt: NOW - 5000,
+        throttled: false,
+        pollIntervalMs: 120_000
+      }
+    }
+  }
+
+  it('mounts a fixed eight-slot skeleton and maps every section to its slot', () => {
+    expect(PANEL_SLOT_IDS).toEqual([
+      'slot-topbar',
+      'slot-notice',
+      'slot-banner',
+      'slot-kpis',
+      'slot-items',
+      'slot-settings',
+      'slot-helper',
+      'slot-footer'
+    ])
+    const skeleton = renderPanelSkeleton()
+    const doc = parseHtml(skeleton)
+    assertSafeDom(doc, skeleton)
+    for (const slot of PANEL_SLOT_IDS) {
+      expect(byId(doc, slot), slot).not.toBeNull()
+      expect(byId(doc, slot)?.tag).toBe('div')
+    }
+    expect(byId(doc, 'panel-skeleton')).not.toBeNull()
+    expect(renderFooter()).toBe(PANEL_FOOTER_HTML)
+
+    const sections = renderPanelSections(relativeState(), { now: NOW })
+    expect(Object.keys(sections).sort()).toEqual([...PANEL_SLOT_IDS].sort())
+    expect(sections['slot-footer']).toBe(PANEL_FOOTER_HTML)
+    expect(sections['slot-banner']).toBe('')
+    expect(renderPanelSections({ ...relativeState(), degraded: true }, { now: NOW })['slot-banner']).not.toBe('')
+    // Full renderView still embeds every section for the legacy/XSS templates.
+    const full = renderView(relativeState(), { now: NOW })
+    for (const slot of PANEL_SLOT_IDS) {
+      expect(full, slot).toContain(sections[slot])
+    }
+  })
+
+  it('normalizes clock-only text in signatures and ignores unchanged sections', () => {
+    const itemsHtml = '<div class="item-meta"><span data-elapsed-id="a">42 秒</span></div>'
+    expect(panelSectionSignature('slot-items', itemsHtml)).toBe(
+      panelSectionSignature('slot-items', itemsHtml.replace('42 秒', '3 分钟'))
+    )
+    expect(panelSectionSignature('slot-items', itemsHtml)).not.toBe(
+      panelSectionSignature('slot-items', itemsHtml.replace('data-elapsed-id="a"', 'data-elapsed-id="b"'))
+    )
+    expect(panelSectionSignature('slot-items', itemsHtml.replace('42 秒', '3 分钟'))).not.toBe(
+      panelSectionSignature('slot-items', itemsHtml.replace('42 秒', '3 分钟').replace('class="item-meta"', 'class="item-meta changed"'))
+    )
+    const settingsHtml = '<span data-relative-ts="123">5 秒前</span>'
+    expect(normalizePanelSectionHtml('slot-settings', settingsHtml)).toBe(
+      '<span data-relative-ts="·">·</span>'
+    )
+    // Both the relative text and the lastPolledAt timestamp attribute are
+    // normalized: a quiet poll updates the attribute/text in place instead of
+    // rebuilding the settings slot.
+    expect(panelSectionSignature('slot-settings', settingsHtml)).toBe(
+      panelSectionSignature('slot-settings', settingsHtml.replace('5 秒前', '10 分钟前'))
+    )
+    expect(panelSectionSignature('slot-settings', settingsHtml)).toBe(
+      panelSectionSignature('slot-settings', settingsHtml.replace('data-relative-ts="123"', 'data-relative-ts="124"'))
+    )
+    expect(panelSectionSignature('slot-settings', settingsHtml)).toBe(
+      panelSectionSignature(
+        'slot-settings',
+        settingsHtml.replace('123', '999').replace('5 秒前', '12 分钟前')
+      )
+    )
+    expect(normalizePanelSectionHtml('slot-footer', '<span data-elapsed-id="a">42 秒</span>')).toBe(
+      '<span data-elapsed-id="a">42 秒</span>'
+    )
+
+    const state = relativeState()
+    const early = renderPanelSections(state, { now: NOW })
+    const later = renderPanelSections(state, { now: NOW + 600_000 })
+    // Clock advance changes only relative-time text inside the settings slot.
+    expect(early['slot-items']).toBe(later['slot-items'])
+    expect(early['slot-settings']).not.toBe(later['slot-settings'])
+    expect(panelSectionSignature('slot-settings', early['slot-settings'])).toBe(
+      panelSectionSignature('slot-settings', later['slot-settings'])
+    )
+    const polledLater = renderPanelSections(
+      { ...state, botMonitor: { ...state.botMonitor, lastPolledAt: NOW - 1000 } },
+      { now: NOW + 600_000 }
+    )
+    expect(early['slot-settings']).not.toBe(polledLater['slot-settings'])
+    expect(panelSectionSignature('slot-settings', early['slot-settings'])).toBe(
+      panelSectionSignature('slot-settings', polledLater['slot-settings'])
+    )
+    // A new elapsedMs from a later snapshot changes items HTML text only; the
+    // normalized signature stays equal so the slot is refreshed by tick().
+    const elapsedState = {
+      ...state,
+      items: [botRow({ id: 'bot:item:writer:9', title: 'Alpha', elapsedMs: 5000 })]
+    }
+    const elapsedSections = renderPanelSections(elapsedState, { now: NOW })
+    expect(early['slot-items']).not.toBe(elapsedSections['slot-items'])
+    expect(panelSectionSignature('slot-items', early['slot-items'])).toBe(
+      panelSectionSignature('slot-items', elapsedSections['slot-items'])
+    )
+  })
+
+  it('plans only changed slots, preserves settings while dragging and updates everything on first mount', () => {
+    const stateA = stateWithItems([botRow({ id: 'bot:item:writer:1', title: 'Alpha' })], {
+      customPosition: { x: 12, y: 34 }
+    })
+    const sectionsA = renderPanelSections(stateA, { now: NOW })
+    const first = planPanelSlotUpdates({}, sectionsA)
+    expect(first.updates.map((update) => update.slot)).toEqual([...PANEL_SLOT_IDS])
+    expect(Object.keys(first.signatures).sort()).toEqual([...PANEL_SLOT_IDS].sort())
+
+    // Clock-only advance produces no updates at all: zero innerHTML rewrites.
+    const clockOnly = planPanelSlotUpdates(first.signatures, renderPanelSections(stateA, { now: NOW + 300_000 }))
+    expect(clockOnly.updates).toEqual([])
+
+    // A title change touches only the items slot.
+    const stateB = {
+      ...stateA,
+      items: [botRow({ id: 'bot:item:writer:1', title: 'Beta' })]
+    }
+    const sectionsB = renderPanelSections(stateB, { now: NOW + 300_000 })
+    const titlePlan = planPanelSlotUpdates(first.signatures, sectionsB)
+    expect(titlePlan.updates.map((update) => update.slot)).toEqual(['slot-items'])
+    expect(titlePlan.updates[0].html).toBe(sectionsB['slot-items'])
+
+    // Settings change while dragging the slider is deferred entirely.
+    const stateC = { ...stateB, settings: { ...stateB.settings, islandScale: 1.14 } }
+    const sectionsC = renderPanelSections(stateC, { now: NOW + 300_000 })
+    const skipped = planPanelSlotUpdates(titlePlan.signatures, sectionsC, { skipSettings: true })
+    expect(skipped.updates).toEqual([])
+    expect(skipped.signatures['slot-settings']).toBe(titlePlan.signatures['slot-settings'])
+
+    // When settings and items both change during a drag, only items update.
+    const stateD = {
+      ...stateB,
+      settings: { ...stateB.settings, islandScale: 1.14 },
+      items: [botRow({ id: 'bot:item:writer:1', title: 'Gamma' })]
+    }
+    const sectionsD = renderPanelSections(stateD, { now: NOW + 300_000 })
+    const dragWithItems = planPanelSlotUpdates(titlePlan.signatures, sectionsD, { skipSettings: true })
+    expect(dragWithItems.updates.map((update) => update.slot)).toEqual(['slot-items'])
+
+    // Once the drag finishes the pending settings change lands.
+    const afterDrag = planPanelSlotUpdates(dragWithItems.signatures, renderPanelSections(stateD, { now: NOW + 300_000 }))
+    expect(afterDrag.updates.map((update) => update.slot)).toEqual(['slot-settings'])
+    expect(afterDrag.updates[0].html).toContain('step="1"')
+    expect(afterDrag.updates[0].html).toContain('value="114"')
+  })
+
+  it('drives incremental slot updates, keyed item rows and in-place clocks from panel/main.ts', () => {
+    const panelMain = readFileSync(new URL('../src/panel/main.ts', import.meta.url), 'utf8')
+    expect(panelMain).toContain('renderPanelSkeleton()')
+    expect(panelMain).toContain('planPanelSlotUpdates')
+    expect(panelMain).toContain('skipSettings: sliderDragging')
+    expect(panelMain).toContain('container.innerHTML = update.html')
+    expect(panelMain).toContain('syncItemsSlot(container, current, update.html)')
+    expect(panelMain).toContain('planKeyedItemRows(keyedItemSnapshots, state)')
+    expect(panelMain).toContain('preserveAvatar')
+    expect(panelMain).toContain('if (rowPlan.preserveAvatar && oldAvatar && newAvatar)')
+    expect(panelMain).not.toContain('oldAvatar.outerHTML === newAvatar.outerHTML')
+    expect(panelMain).toContain('rowEl.replaceChildren')
+    expect(panelMain).toContain("import { reconcileChildOrder } from './reconcile'")
+    const syncStart = panelMain.indexOf('function syncItemsSlot(')
+    const syncEnd = panelMain.indexOf('\nfunction render()', syncStart)
+    expect(syncStart).toBeGreaterThan(-1)
+    expect(syncEnd).toBeGreaterThan(syncStart)
+    const syncBody = panelMain.slice(syncStart, syncEnd)
+    expect(syncBody.match(/reconcileChildOrder\(/g) ?? []).toHaveLength(2)
+    expect(syncBody).toMatch(
+      /reconcileChildOrder\(\s*card,\s*card\.querySelector<HTMLElement>\('\.card-header'\),\s*desiredGroups\s*\)/
+    )
+    expect(syncBody).toMatch(
+      /reconcileChildOrder\(\s*groupEl,\s*groupEl\.querySelector<HTMLElement>\('\.group-head'\),\s*desiredRows\s*\)/
+    )
+    expect(syncBody).not.toContain('anchor')
+    expect(syncBody).not.toMatch(/groupEl\.insertBefore\(rowEl,\s*anchor\)/)
+    expect(syncBody).not.toMatch(/card\.insertBefore\(groupEl,\s*anchor\)/)
+    expect(panelMain).toContain('if (document.activeElement !== el) el.focus({ preventScroll: true })')
+    expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-elapsed-id]')")
+    expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-relative-ts]')")
+    expect(panelMain).toContain("el.dataset.relativeTs = nextTs")
+    expect(panelMain).toContain('el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now))')
+    expect(panelMain).toContain('el.textContent = formatRelativeTime(ts, now)')
+    expect(panelMain).not.toContain('root.innerHTML = renderView')
+    expect(panelMain).not.toContain('renderView(')
+    const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
+    expect(panelStyles).toContain('#panel-skeleton {')
+    expect(panelStyles).toContain("[id^='slot-']")
+    expect(panelStyles).toContain('display: flex;')
+    expect(panelStyles).toContain('display: block;')
+    expect(panelStyles).toContain("[id^='slot-']:empty")
+    expect(panelStyles).not.toContain('display: contents')
+  })
+
+  it('plans keyed item DOM updates without replacing unchanged rows or avatars', () => {
+    const baseItems = [
+      botRow({ id: 'item-a', title: 'Alpha', state: 'working', avatarKey: 'mascot:A1', elapsedMs: 1000 }),
+      botRow({ id: 'item-b', title: 'Beta', state: 'blocked', avatarKey: '', elapsedMs: 2000 }),
+      botRow({ id: 'item-c', title: 'Gamma', state: 'done', unread: true, avatarKey: '', elapsedMs: 3000 })
+    ]
+    const stateA = stateWithItems(baseItems, { avatars: { 'mascot:A1': SAFE_PNG_URI } })
+    const groups = panelItemGroups(stateA)
+    expect(groups.map((group) => group.key)).toEqual(['attention', 'working', 'finished'])
+    expect(groups.find((group) => group.key === 'attention')?.items.map((item) => item.id)).toEqual(['item-b'])
+    expect(groups.find((group) => group.key === 'working')?.items.map((item) => item.id)).toEqual(['item-a'])
+    expect(groups.find((group) => group.key === 'finished')?.items.map((item) => item.id)).toEqual(['item-c'])
+    // Group membership lives on rendered rows/groups for keyed DOM lookup.
+    const rendered = renderView(stateA, { now: NOW })
+    expect(rendered).toContain('data-group="attention"')
+    expect(rendered).toContain('data-group="working"')
+    expect(rendered).toContain('data-group="finished"')
+    expect(rendered).toContain('data-item-id="item-a"')
+
+    const snapshotsA = keyedItemRowSnapshots(stateA)
+    expect(snapshotsA.map((row) => [row.id, row.group])).toEqual([
+      ['item-b', 'attention'],
+      ['item-a', 'working'],
+      ['item-c', 'finished']
+    ])
+    const firstPlan = planKeyedItemRows([], stateA)
+    expect(firstPlan.rows.every((row) => row.action === 'create' && row.updateContent)).toBe(true)
+    expect(firstPlan.removeIds).toEqual([])
+
+    // Elapsed clock advances only: every row is keep (zero DOM replacement),
+    // and row signatures stay stable.
+    const elapsedState = stateWithItems(
+      baseItems.map((item) => ({ ...item, elapsedMs: item.elapsedMs + 9000 })),
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    expect(itemRowSignature(baseItems[0], stateA)).toBe(itemRowSignature(elapsedState.items[0], elapsedState))
+    const clockPlan = planKeyedItemRows(snapshotsA, elapsedState)
+    expect(clockPlan.rows.map((row) => row.action)).toEqual(['keep', 'keep', 'keep'])
+    expect(clockPlan.rows.every((row) => !row.updateContent)).toBe(true)
+    expect(clockPlan.removeIds).toEqual([])
+
+    // A title/state change on one row is an in-place update that preserves the
+    // decoded avatar because its key/URI is unchanged; untouched rows stay keep.
+    const updatedState = stateWithItems(
+      baseItems.map((item) => (item.id === 'item-a' ? { ...item, title: 'Alpha 2' } : item)),
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const updatePlan = planKeyedItemRows(snapshotsA, updatedState)
+    const updated = updatePlan.rows.find((row) => row.id === 'item-a')!
+    expect(updated.action).toBe('update')
+    expect(updated.updateContent).toBe(true)
+    expect(updated.preserveAvatar).toBe(true)
+    expect(updatePlan.rows.filter((row) => row.id !== 'item-a').every((row) => row.action === 'keep')).toBe(true)
+    expect(updatePlan.removeIds).toEqual([])
+
+    // Changing state moves a row to another group; it is marked move and keeps
+    // the same identity (so the DOM coordinator reuses the row node).
+    const movedState = stateWithItems(
+      [
+        { ...baseItems[0], state: 'waiting' },
+        baseItems[1],
+        baseItems[2]
+      ],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const movePlan = planKeyedItemRows(snapshotsA, movedState)
+    const moved = movePlan.rows.find((row) => row.id === 'item-a')!
+    expect(moved.group).toBe('attention')
+    expect(moved.action).toBe('move')
+    expect(moved.updateContent).toBe(true)
+    expect(moved.preserveAvatar).toBe(true)
+
+    // Reordering within a group marks moved rows without changing ids.
+    const reorderState = stateWithItems(
+      [baseItems[0], baseItems[1], baseItems[2]],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const reorderBase = stateWithItems(
+      [
+        baseItems[0],
+        botRow({ id: 'item-a2', title: 'Alpha 2', state: 'working', avatarKey: '', elapsedMs: 1000 }),
+        baseItems[1],
+        baseItems[2]
+      ],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const reordered = stateWithItems(
+      [
+        botRow({ id: 'item-a2', title: 'Alpha 2', state: 'working', avatarKey: '', elapsedMs: 1000 }),
+        baseItems[0],
+        baseItems[1],
+        baseItems[2]
+      ],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const reorderPlan = planKeyedItemRows(keyedItemRowSnapshots(reorderBase), reordered)
+    expect(reorderPlan.rows.find((row) => row.id === 'item-a')?.action).toBe('move')
+    expect(reorderPlan.rows.find((row) => row.id === 'item-a2')?.action).toBe('move')
+    expect(reorderPlan.removeIds).toEqual([])
+
+    // Add + delete are represented explicitly.
+    const addDeleteState = stateWithItems(
+      [
+        baseItems[0],
+        baseItems[1],
+        botRow({ id: 'item-new', title: 'New', state: 'done', unread: false, avatarKey: '', elapsedMs: 0 })
+      ],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const addDeletePlan = planKeyedItemRows(snapshotsA, addDeleteState)
+    expect(addDeletePlan.removeIds).toEqual(['item-c'])
+    const addedRow = addDeletePlan.rows.find((row) => row.id === 'item-new')!
+    expect(addedRow.action).toBe('create')
+    expect(addedRow.updateContent).toBe(true)
+    // Keep an unused variable reference out while documenting order stability.
+    expect(reorderState.items[0].id).toBe('item-a')
+  })
+
+  it('renders concise static inline SVG brand avatars with no xmlns, links or scripts', () => {
+    for (const agent of AGENT_BRAND_AGENTS) {
+      const svg = renderAgentBrandSvg(agent, '')
+      expect(svg, agent).not.toBeNull()
+      expect(svg!, agent).toContain('class="item-avatar item-avatar-brand"')
+      expect(svg!, agent).toContain(`style="background-color:${AGENT_BRAND_COLORS[agent]}"`)
+      expect(svg!, agent).toContain('<svg class="item-avatar-svg" width="24" height="24" viewBox="0 0 24 24"')
+      expect(svg!, agent).not.toContain('xmlns')
+      expect(svg!, agent).not.toContain('http://')
+      expect(svg!, agent).not.toContain('https://')
+      expect(svg!, agent).not.toContain('<script')
+      expect(svg!, agent).not.toContain('onerror')
+      const doc = parseHtml(svg!)
+      assertSafeDom(doc, svg!)
+      expect(byClass(doc, 'item-avatar-brand')).toHaveLength(1)
+      expect(allElements(doc).some((el) => el.tag === 'svg')).toBe(true)
+      expect(allElements(doc).some((el) => 'xmlns' in el.attrs)).toBe(false)
+    }
+    // Aliases map to the same static brand glyph/background.
+    expect(renderAgentBrandSvg('dsh', '')).toBe(renderAgentBrandSvg('deepseek', ''))
+    expect(renderAgentBrandSvg('agy', '')).toBe(renderAgentBrandSvg('antigravity', ''))
+    expect(renderAgentBrandSvg('claude-code', '')).toBe(renderAgentBrandSvg('claude', ''))
+    expect(renderAgentBrandSvg('openai', '')).toBe(renderAgentBrandSvg('codex', ''))
+    expect(renderAgentBrandSvg('cursor-agent', '')).toBe(renderAgentBrandSvg('cursor', ''))
+    expect(renderAgentBrandSvg('opencode2', '')).toBe(renderAgentBrandSvg('opencode', ''))
+    expect(renderAgentBrandSvg('MysteryAgent', '')).toBeNull()
+    expect(renderAgentBrandSvg('', '')).toBeNull()
+
+    const html = renderView(
+      stateWithItems([
+        botRow({ id: 'agent-row', kind: 'agent', source: 'terminal', botName: undefined as unknown as string, agent: 'dsh' }),
+        // A Bot without raster/emoji avatar falls back to its agent brand.
+        botRow({ id: 'bot-brand-row', kind: 'bot', source: 'bot_item', agent: 'hermes', botName: 'Hermes' })
+      ]),
+      { now: NOW }
+    )
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const avatars = byClass(doc, 'item-avatar-brand')
+    expect(avatars).toHaveLength(2)
+    for (const avatar of avatars) {
+      expect(allElements(avatar).some((el) => el.tag === 'svg')).toBe(true)
+      expect(allElements(avatar).some((el) => el.tag === 'img')).toBe(false)
+    }
+    expect(avatars[0].attrs.style).toBe(`background-color:${AGENT_BRAND_COLORS.deepseek}`)
+    expect(avatars[1].attrs.style).toBe(`background-color:${AGENT_BRAND_COLORS.hermes}`)
+    const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
+    expect(panelStyles).toContain('color: #ffffff;')
+    expect(panelStyles).not.toContain('color: var(--ai-primary);')
+    expect(panelStyles).toContain('width: 15px;')
+    expect(panelStyles).toContain('height: 15px;')
+    // The full HTML uses no external URLs or lazy-loaded data images.
+    expect(html).not.toContain('loading="lazy"')
+    const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')
+    expect(renderSource).not.toContain('loading="lazy"')
+    expect(renderSource).toContain('decoding="sync"')
+  })
+
+  it('shows the exact 114% slider value for islandScale 1.14 with step 1', () => {
+    const state = stateWithItems([botRow({})], {
+      settings: { ...evilState().settings, islandScale: 1.14 }
+    })
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const input = byId(doc, 'setting-islandScale')!
+    expect(input.attrs).toMatchObject({
+      type: 'range',
+      min: '60',
+      max: '130',
+      step: '1',
+      value: '114'
+    })
+    expect(textOf(byId(doc, 'setting-islandScale-value')!)).toBe('114%')
+    expect(byClass(doc, 'setting-hint').map(textOf).join('\n')).toContain('60%–130%')
+  })
+})
+
+class FakeNode {
+  parentNode: FakeNode | null = null
+  children: FakeNode[] = []
+  insertCalls = 0
+
+  constructor(readonly name: string) {}
+
+  get firstChild(): FakeNode | null {
+    return this.children[0] ?? null
+  }
+
+  get nextSibling(): FakeNode | null {
+    const parent = this.parentNode
+    if (!parent) return null
+    const index = parent.children.indexOf(this)
+    return index >= 0 && index + 1 < parent.children.length ? parent.children[index + 1] : null
+  }
+
+  insertBefore(node: FakeNode, child: FakeNode | null): FakeNode {
+    this.insertCalls += 1
+    if (node === child) return node
+    if (node.parentNode) {
+      const oldIndex = node.parentNode.children.indexOf(node)
+      if (oldIndex >= 0) node.parentNode.children.splice(oldIndex, 1)
+    }
+    node.parentNode = this
+    let index = child ? this.children.indexOf(child) : this.children.length
+    if (index < 0) index = this.children.length
+    this.children.splice(index, 0, node)
+    return node
+  }
+}
+
+function fakeParent(childNames: string[]): {
+  parent: FakeNode
+  node: (name: string) => FakeNode
+  names: () => string[]
+} {
+  const parent = new FakeNode('parent')
+  const nodes = new Map<string, FakeNode>()
+  for (const name of childNames) {
+    const child = new FakeNode(name)
+    child.parentNode = parent
+    parent.children.push(child)
+    nodes.set(name, child)
+  }
+  return {
+    parent,
+    node: (name: string) => {
+      let found = nodes.get(name)
+      if (!found) {
+        found = new FakeNode(name)
+        nodes.set(name, found)
+      }
+      return found
+    },
+    names: () => parent.children.map((child) => child.name)
+  }
+}
+
+function expectLinked(parent: FakeNode, expectedNames: string[]): void {
+  expect(parent.children.map((child) => child.name)).toEqual(expectedNames)
+  let cursor = parent.firstChild
+  for (const name of expectedNames) {
+    expect(cursor?.name).toBe(name)
+    expect(cursor?.parentNode).toBe(parent)
+    cursor = cursor?.nextSibling ?? null
+  }
+  expect(cursor).toBeNull()
+}
+
+describe('panel keyed child-order reconciliation', () => {
+  it('keeps an unchanged order with zero insertBefore calls', () => {
+    const { parent, node, names } = fakeParent(['A', 'B'])
+    const moves = reconcileChildOrder(parent, null, [node('A'), node('B')])
+    expect(moves).toBe(0)
+    expect(parent.insertCalls).toBe(0)
+    expect(names()).toEqual(['A', 'B'])
+    expectLinked(parent, ['A', 'B'])
+  })
+
+  it('appends trailing nodes strictly in order', () => {
+    const { parent, node, names } = fakeParent(['A'])
+    const moves = reconcileChildOrder(parent, null, [node('A'), node('B'), node('C')])
+    expect(moves).toBe(2)
+    expect(parent.insertCalls).toBe(2)
+    expect(names()).toEqual(['A', 'B', 'C'])
+    expectLinked(parent, ['A', 'B', 'C'])
+  })
+
+  it('prepends a head node without reversing the existing tail', () => {
+    const { parent, node, names } = fakeParent(['A', 'B'])
+    const moves = reconcileChildOrder(parent, null, [node('C'), node('A'), node('B')])
+    expect(moves).toBe(1)
+    expect(parent.insertCalls).toBe(1)
+    expect(names()).toEqual(['C', 'A', 'B'])
+    expectLinked(parent, ['C', 'A', 'B'])
+  })
+
+  it('fully reverses nodes with the minimum moves', () => {
+    const { parent, node, names } = fakeParent(['A', 'B', 'C'])
+    const moves = reconcileChildOrder(parent, null, [node('C'), node('B'), node('A')])
+    expect(moves).toBe(2)
+    expect(parent.insertCalls).toBe(2)
+    expect(names()).toEqual(['C', 'B', 'A'])
+    expectLinked(parent, ['C', 'B', 'A'])
+  })
+
+  it('reorders groups from working to attention/working/finished', () => {
+    const { parent, node, names } = fakeParent(['working'])
+    const moves = reconcileChildOrder(parent, null, [
+      node('attention'),
+      node('working'),
+      node('finished')
+    ])
+    expect(moves).toBe(2)
+    expect(parent.insertCalls).toBe(2)
+    expect(names()).toEqual(['attention', 'working', 'finished'])
+    expectLinked(parent, ['attention', 'working', 'finished'])
+  })
+
+  it('keeps trailing whitespace after reordered rows when using an afterNode', () => {
+    const { parent, node, names } = fakeParent(['header', 'A', 'ws'])
+    const moves = reconcileChildOrder(parent, node('header'), [node('A'), node('B')])
+    expect(moves).toBe(1)
+    expect(parent.insertCalls).toBe(1)
+    expect(names()).toEqual(['header', 'A', 'B', 'ws'])
+    expectLinked(parent, ['header', 'A', 'B', 'ws'])
+  })
+
+  it('falls back to firstChild when afterNode is not a child of parent', () => {
+    const detached = fakeParent(['A', 'B'])
+    const orphan = new FakeNode('orphan')
+    expect(reconcileChildOrder(detached.parent, orphan, [detached.node('A'), detached.node('B')])).toBe(0)
+    expect(detached.parent.insertCalls).toBe(0)
+    expectLinked(detached.parent, ['A', 'B'])
+
+    const foreignParent = fakeParent(['X'])
+    const foreign = foreignParent.node('X')
+    const moves = reconcileChildOrder(detached.parent, foreign, [detached.node('B'), detached.node('A')])
+    expect(moves).toBe(1)
+    expect(detached.parent.insertCalls).toBe(1)
+    expectLinked(detached.parent, ['B', 'A'])
+    expectLinked(foreignParent.parent, ['X'])
+  })
+})

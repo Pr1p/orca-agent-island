@@ -1,0 +1,1662 @@
+// Agent Island — worker entry (`export default activate`).
+//
+// The worker is the only place that talks to Orca's host APIs, the local
+// `orca` CLI and the desktop helper. The panel is a sandboxed HTML frame that
+// only calls the request handlers registered here; the helper only exchanges
+// NDJSON lines over stdin/stdout. Zero telemetry, zero network listeners.
+
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
+import {
+  AgentTracker,
+  countItems,
+  sortItems,
+  type AgentStatusChangedPayload,
+  type AgentTransition,
+  type HostClient,
+  type WorkspaceChangedPayload,
+  type WorkspaceCreatedPayload,
+  type WorkspaceRemovedPayload
+} from './agent-tracker'
+import {
+  BotTracker,
+  type BotAvatarResolver,
+  type BotCli,
+  type BotTrackerOptions
+} from './bot-tracker'
+import {
+  BotAvatarStore,
+  applyBotAvatarFields,
+  isWorkspaceInBotFolder,
+  type BotAvatarRecord,
+  type BotAvatarSnapshot
+} from './bot-avatar'
+import { createOrcaCli, type OrcaCli } from './cli'
+import {
+  HelperManager,
+  type FetchLike,
+  type HelperManagerOptions,
+  type SpawnImpl
+} from './helper-manager'
+import type { ChecksumManifest } from './helper-manifest'
+import { executeJump, type JumpDeps } from './jump'
+import {
+  PANEL_REQUEST_NAMES,
+  PANEL_STATE_EVENT,
+  type IslandDismissInput,
+  type IslandJumpInput,
+  type IslandThemeSyncInput,
+  type IslandToggleInput
+} from './panel-contract'
+import {
+  MAX_SNAPSHOT_ITEMS,
+  PROTOCOL_VERSION,
+  clipText,
+  fitSnapshotMessage,
+  type HelperToWorkerMessage,
+  type SnapshotMessage
+} from './protocol'
+import {
+  applySettingsPatch,
+  DEFAULT_SETTINGS,
+  normalizeHelperPath,
+  parseSettings,
+  validateSettingsPatch
+} from './settings'
+import {
+  isAvatarBg,
+  isAvatarEmoji,
+  isAvatarKey,
+  type HelperPlatform,
+  type HelperStatusView,
+  type IslandActionResult,
+  type IslandCounts,
+  type IslandItemView,
+  type IslandPosition,
+  type IslandSettings,
+  type IslandStateView,
+  type JumpResponse,
+  type JumpTarget,
+  type ThemeMode
+} from './types'
+
+export const STATUS_BAR_ID = 'island'
+export const PANEL_ID = 'console'
+export const VISIBLE_STORAGE_KEY = 'islandVisible'
+export const HELPER_ENABLED_STORAGE_KEY = 'helperEnabled'
+export const THEME_STORAGE_KEY = 'islandTheme'
+export const POSITION_STORAGE_KEY = 'islandPosition'
+const NOTIFY_COOLDOWN_MS = 1200
+
+const BOT_CHAT_PANE_PATTERN = /^structured-agent-session-([0-9a-f-]{36}):/i
+
+/** Extracts the structured Bot chat id from a pane key / entry id, if any. */
+export function botChatIdFromPane(
+  item: Pick<IslandItemView, 'id' | 'terminalId'>,
+  paneKey?: string
+): string | null {
+  const candidates: (string | undefined)[] = [
+    paneKey,
+    item.terminalId,
+    item.id.startsWith('agent:pane:') ? item.id.slice('agent:pane:'.length) : undefined,
+    item.id
+  ]
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    const match = BOT_CHAT_PANE_PATTERN.exec(candidate)
+    if (match) return match[1]
+  }
+  return null
+}
+
+/** Picks the local Bot record for an AgentTracker item: workspace path first,
+ *  then exact workspace name, then (pane-only entries without a workspace
+ *  name) the exact title. */
+export function matchBotRecordForAgentItem(
+  item: Pick<IslandItemView, 'id' | 'title' | 'workspaceName'>,
+  workspacePath: string | undefined,
+  snapshot: BotAvatarSnapshot | null | undefined
+): BotAvatarRecord | undefined {
+  if (!snapshot) return undefined
+  if (workspacePath && snapshot.botsRoot) {
+    const seen = new Set<string>()
+    const records: BotAvatarRecord[] = []
+    for (const record of [...snapshot.byId.values(), ...snapshot.byName.values()]) {
+      const key = `${record.id}\u0000${record.folder}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      records.push(record)
+    }
+    for (const record of records) {
+      if (isWorkspaceInBotFolder(workspacePath, snapshot.botsRoot, record.folder)) return record
+    }
+  }
+  if (item.workspaceName) {
+    return snapshot.byName.get(item.workspaceName)
+  }
+  if (item.id.startsWith('agent:pane:')) {
+    return snapshot.byName.get(item.title)
+  }
+  return undefined
+}
+
+/** Stable panel-state signature: ignores generatedAt and clock-derived
+ *  nonterminal elapsed times so no-op pushes do not post duplicates. */
+export function panelStateSignature(state: IslandStateView): string {
+  const items = state.items.map((item) => {
+    const terminal = item.state === 'done' || item.state === 'failed'
+    if (terminal) return item
+    const copy: Omit<IslandItemView, 'elapsedMs'> & { elapsedMs?: number } = { ...item }
+    delete copy.elapsedMs
+    return copy
+  })
+  const avatars = state.avatars
+    ? Object.keys(state.avatars)
+        .sort()
+        .map((key) => [key, state.avatars?.[key] ?? ''])
+    : []
+  // `lastPolledAt` advances on every successful Bot poll even when no visible
+  // item changed. Keep it out of the panel dedupe signature so a quiet poll
+  // does not post an identical state and rebuild the panel.
+  const botMonitor = { ...state.botMonitor } as Omit<
+    IslandStateView['botMonitor'],
+    'lastPolledAt'
+  > & { lastPolledAt?: number | null }
+  delete botMonitor.lastPolledAt
+  return JSON.stringify({
+    settings: state.settings,
+    islandVisible: state.islandVisible,
+    counts: state.counts,
+    items,
+    helper: state.helper,
+    botMonitor,
+    degraded: state.degraded,
+    degradedReason: state.degradedReason,
+    protocolVersion: state.protocolVersion,
+    platform: state.platform,
+    helperVersion: state.helperVersion,
+    customPosition: state.customPosition,
+    avatars
+  })
+}
+
+function canonicalBotChatId(chatId: string | undefined): string | null {
+  if (typeof chatId !== 'string') return null
+  const trimmed = chatId.trim()
+  return trimmed ? trimmed.toLowerCase() : null
+}
+
+function itemBotChatId(item: IslandItemView): string | null {
+  if (item.target?.type !== 'bot_chat') return null
+  return canonicalBotChatId(item.target.chatId)
+}
+
+function isPlaceholderBotChatTitle(title: string | undefined, botName: string | undefined): boolean {
+  const trimmed = (title ?? '').trim()
+  if (!trimmed) return true
+  if (/^(未命名(?: ?Bot)? ?会话|新会话|new chat|untitled(?: chat)?|chat)$/i.test(trimmed)) return true
+  if (botName && trimmed.toLowerCase() === botName.trim().toLowerCase()) return true
+  return false
+}
+
+function mergedAgentBotChat(agent: IslandItemView, botChat: IslandItemView): IslandItemView {
+  const botName = agent.botName ?? botChat.botName
+  const title = isPlaceholderBotChatTitle(botChat.title, botName) ? agent.title : botChat.title
+  return {
+    ...agent,
+    title,
+    ...(botChat.subtitle ? { subtitle: botChat.subtitle } : {}),
+    ...(agent.agent ? {} : botChat.agent ? { agent: botChat.agent } : {}),
+    ...(agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {})
+  }
+}
+
+/** Removes duplicate Bot representations before the state is sorted, counted
+ *  and sent to the helper/panel:
+ *   1. An enriched structured-pane Agent item (`source: terminal`, target
+ *      `bot_chat`) shadows the same Bot conversation from BotTracker. When a
+ *      richer `bot_item` exists for that chat, keep the item (and only keep a
+ *      failed agent); when a realtime `bot_chat` exists, merge its title,
+ *      subtitle and agent into the Agent item so its live state/unread flow
+ *      and id stay authoritative.
+ *   2. Historical read/done structured panes for the same Bot name collapse
+ *      to the newest one, and disappear entirely while that Bot has any
+ *      active/unread/failed row. Ordinary Coding Agent rows (no matching Bot
+ *      chat) are never folded. */
+export function dedupeBotItems(
+  agentItems: readonly IslandItemView[],
+  botItems: readonly IslandItemView[]
+): IslandItemView[] {
+  const botItemsByChat = new Map<string, IslandItemView>()
+  const botChatsByChat = new Map<string, IslandItemView[]>()
+  for (const botItem of botItems) {
+    const chatId = itemBotChatId(botItem)
+    if (!chatId) continue
+    if (botItem.source === 'bot_item') {
+      if (!botItemsByChat.has(chatId)) botItemsByChat.set(chatId, botItem)
+    } else if (botItem.source === 'bot_chat') {
+      const list = botChatsByChat.get(chatId)
+      if (list) list.push(botItem)
+      else botChatsByChat.set(chatId, [botItem])
+    }
+  }
+
+  const eligibleAgentsByChat = new Map<string, number[]>()
+  agentItems.forEach((item, index) => {
+    if (item.source !== 'terminal' || item.target?.type !== 'bot_chat') return
+    const chatId = itemBotChatId(item)
+    if (!chatId) return
+    const list = eligibleAgentsByChat.get(chatId)
+    if (list) list.push(index)
+    else eligibleAgentsByChat.set(chatId, [index])
+  })
+
+  const suppressedAgents = new Set<number>()
+  const suppressedBotChatIds = new Set<string>()
+  const mergedAgents = new Map<number, IslandItemView>()
+
+  for (const [chatId, indexes] of eligibleAgentsByChat) {
+    const botItem = botItemsByChat.get(chatId)
+    const botChats = botChatsByChat.get(chatId)
+    if (botItem) {
+      // The Bot item carries the real task title, item number and state.
+      // Never hide a failed agent row.
+      for (const index of indexes) {
+        if (agentItems[index].state !== 'failed') suppressedAgents.add(index)
+      }
+      for (const botChat of botChats ?? []) suppressedBotChatIds.add(botChat.id)
+      continue
+    }
+    if (!botChats || botChats.length === 0) continue
+    // Prefer the live/unread Agent row as the surviving realtime identity;
+    // tie-break by newest update and then id so the choice is deterministic.
+    let primaryIndex = indexes[0]
+    let primary = agentItems[primaryIndex]
+    let primaryLive = primary.state !== 'done' || primary.unread
+    for (const index of indexes.slice(1)) {
+      const candidate = agentItems[index]
+      const live = candidate.state !== 'done' || candidate.unread
+      const better =
+        (live && !primaryLive) ||
+        (live === primaryLive &&
+          (candidate.updatedAt > primary.updatedAt ||
+            (candidate.updatedAt === primary.updatedAt && candidate.id < primary.id)))
+      if (better) {
+        primaryIndex = index
+        primary = candidate
+        primaryLive = live
+      }
+    }
+    const botChat = [...botChats].sort((a, b) => {
+      if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    })[0]
+    mergedAgents.set(primaryIndex, mergedAgentBotChat(primary, botChat))
+    for (const index of indexes) {
+      if (index !== primaryIndex && agentItems[index].state !== 'failed') suppressedAgents.add(index)
+    }
+    for (const chat of botChats) suppressedBotChatIds.add(chat.id)
+  }
+
+  const merged: IslandItemView[] = []
+  agentItems.forEach((item, index) => {
+    if (suppressedAgents.has(index)) return
+    merged.push(mergedAgents.get(index) ?? item)
+  })
+  for (const botItem of botItems) {
+    if (botItem.source === 'bot_chat' && suppressedBotChatIds.has(botItem.id)) continue
+    merged.push(botItem)
+  }
+
+  // Collapse stale read-done structured-pane history per matched Bot name.
+  const activeBotNames = new Set<string>()
+  for (const item of merged) {
+    if (item.botName && (item.state !== 'done' || item.unread)) activeBotNames.add(item.botName)
+  }
+  const bestHistoryByBot = new Map<string, IslandItemView>()
+  for (const item of merged) {
+    if (
+      item.source !== 'terminal' ||
+      item.target?.type !== 'bot_chat' ||
+      !item.botName ||
+      item.state !== 'done' ||
+      item.unread
+    ) {
+      continue
+    }
+    if (activeBotNames.has(item.botName)) continue
+    const best = bestHistoryByBot.get(item.botName)
+    if (
+      !best ||
+      item.updatedAt > best.updatedAt ||
+      (item.updatedAt === best.updatedAt && item.id < best.id)
+    ) {
+      bestHistoryByBot.set(item.botName, item)
+    }
+  }
+  return merged.filter((item) => {
+    if (
+      item.source === 'terminal' &&
+      item.target?.type === 'bot_chat' &&
+      item.botName &&
+      item.state === 'done' &&
+      !item.unread
+    ) {
+      if (activeBotNames.has(item.botName)) return false
+      return bestHistoryByBot.get(item.botName)?.id === item.id
+    }
+    return true
+  })
+}
+
+export interface RuntimeOverrides {
+  /** Helper platform override (`null` = unsupported, for tests). */
+  platform?: HelperPlatform | null
+  nodePlatform?: NodeJS.Platform
+  arch?: string
+  env?: Record<string, string | undefined>
+  homeDir?: string
+  manifest?: ChecksumManifest
+  fetch?: FetchLike
+  spawn?: SpawnImpl
+  cli?: OrcaCli
+  helper?: HelperManager
+  /** Skip the persisted `islandVisible`/`helperEnabled` reads (tests). */
+  now?: () => number
+  botPollIntervalMs?: number
+  botThrottledIntervalMs?: number
+  botActiveChatWindowMs?: number
+  helperReadyTimeoutMs?: number
+  helperStopTimeoutMs?: number
+  /** Disable the initial host snapshot (tests that build state by hand). */
+  skipSnapshot?: boolean
+  /** Extra BotTracker options (tests). */
+  botTrackerOptions?: Partial<BotTrackerOptions>
+  /** Local Bot avatar resolver override (tests); defaults to BotAvatarStore. */
+  avatarResolver?: BotAvatarResolver
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (error && typeof error === 'object') {
+    const record = error as { message?: unknown; code?: unknown }
+    if (typeof record.message === 'string' && record.message) return record.message
+    if (typeof record.code === 'string') return record.code
+  }
+  return String(error ?? '未知错误')
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Clamps an item into the bounds the NDJSON protocol validates, so a long
+ *  task title can never make the whole snapshot undeliverable. */
+function finiteClamped(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return Math.max(-100000, Math.min(100000, value))
+}
+
+/** Reads a persisted free-drag position, clamping coordinates and rejecting junk. */
+export function sanitizeStoredPosition(value: unknown): IslandPosition | null {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const x = finiteClamped(record.x)
+  const y = finiteClamped(record.y)
+  if (x === null || y === null) return null
+  return { x, y }
+}
+
+function samePosition(a: IslandPosition | null, b: IslandPosition | null): boolean {
+  return a?.x === b?.x && a?.y === b?.y
+}
+
+export function toSnapshotItem(item: IslandItemView): IslandItemView {
+  const out: IslandItemView = {
+    id: clipText(item.id, 512) || 'item',
+    kind: item.kind,
+    source: item.source,
+    state: item.state,
+    unread: item.unread,
+    title: clipText(item.title, 1990),
+    startedAt: item.startedAt,
+    updatedAt: item.updatedAt,
+    elapsedMs: item.elapsedMs
+  }
+  if (item.subtitle !== undefined) out.subtitle = clipText(item.subtitle, 1990)
+  if (item.agent !== undefined) out.agent = clipText(item.agent, 250)
+  if (item.workspaceId !== undefined) out.workspaceId = clipText(item.workspaceId, 500)
+  if (item.workspaceName !== undefined) out.workspaceName = clipText(item.workspaceName, 500)
+  if (item.terminalId !== undefined) out.terminalId = clipText(item.terminalId, 500)
+  if (item.sessionId !== undefined) out.sessionId = clipText(item.sessionId, 500)
+  if (item.tokens !== undefined) out.tokens = item.tokens
+  if (item.messageCount !== undefined) out.messageCount = item.messageCount
+  if (item.finishedAt !== undefined) out.finishedAt = item.finishedAt
+  if (item.question !== undefined) out.question = clipText(item.question, 3990)
+  if (item.botName !== undefined) out.botName = clipText(item.botName, 250)
+  if (item.itemNumber !== undefined) out.itemNumber = item.itemNumber
+  if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey
+  if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg
+  if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji
+  const target = sanitizeJumpTarget(item.target)
+  if (target) out.target = target
+  return out
+}
+
+function sanitizeJumpTarget(target: JumpTarget | undefined): JumpTarget | undefined {
+  if (!target) return undefined
+  if (target.type === 'terminal') {
+    const terminalId = clipText(target.terminalId ?? '', 512)
+    if (!terminalId) return undefined
+    const workspaceId = target.workspaceId ? clipText(target.workspaceId, 512) : undefined
+    return workspaceId ? { type: 'terminal', terminalId, workspaceId } : { type: 'terminal', terminalId }
+  }
+  if (target.type === 'workspace') {
+    const workspaceId = clipText(target.workspaceId ?? '', 512)
+    return workspaceId ? { type: 'workspace', workspaceId } : undefined
+  }
+  if (target.type === 'bot_chat') {
+    const bot = clipText(target.bot ?? '', 256)
+    const chatId = clipText(target.chatId ?? '', 512)
+    return bot && chatId ? { type: 'bot_chat', bot, chatId } : undefined
+  }
+  return undefined
+}
+
+export class AgentIslandRuntime {
+  private readonly orca: OrcaWorkerApi
+  private readonly overrides: RuntimeOverrides
+  private readonly now: () => number
+  private readonly host: HostClient
+  private readonly tracker: AgentTracker
+  private readonly botTracker: BotTracker
+  private readonly helper: HelperManager
+  private readonly cli: OrcaCli | null
+  private readonly disposables: { dispose(): void }[] = []
+
+  private readonly botAvatars: BotAvatarResolver
+  private initialAvatarSnapshot: BotAvatarSnapshot | null = null
+  private suppressDockEdgeClear: string | null = null
+  private lastPanelStateSignature: string | null = null
+  private settings: IslandSettings = { ...DEFAULT_SETTINGS }
+  private customPosition: IslandPosition | null = null
+  private islandVisible = true
+  private helperEnabled = false
+  private theme: ThemeMode = 'dark'
+  private orcaVisible = true
+  private orcaFocused = true
+  private snapshotSeq = 0
+  private disposed = false
+  private activated = false
+  private lastNotifyAt = new Map<string, number>()
+  private cliResolveError: unknown = null
+  private actionInFlight: Promise<unknown> | null = null
+
+  constructor(orca: OrcaWorkerApi, overrides: RuntimeOverrides = {}) {
+    this.orca = orca
+    this.overrides = overrides
+    this.now = overrides.now ?? (() => Date.now())
+    const log = (message: string): void => this.log(message)
+
+    // Typed facade over the dynamic host surface. Every caller checks
+    // `host.has` first and catches rejections.
+    this.host = {
+      has: (method: string): boolean => {
+        try {
+          return this.orca.host.has(method)
+        } catch {
+          return false
+        }
+      },
+      call: async <T>(method: string, params?: unknown): Promise<T> => {
+        const call = this.orca.host.call.bind(this.orca.host) as unknown as (
+          m: string,
+          p?: unknown
+        ) => Promise<unknown>
+        return (await call(method, params)) as T
+      }
+    }
+
+    this.cli = overrides.cli ?? null
+
+    const helperOptions: HelperManagerOptions = {
+      ...(overrides.platform !== undefined ? { platform: overrides.platform } : {}),
+      ...(overrides.nodePlatform ? { nodePlatform: overrides.nodePlatform } : {}),
+      ...(overrides.arch ? { arch: overrides.arch } : {}),
+      ...(overrides.env ? { env: overrides.env } : {}),
+      ...(overrides.homeDir ? { homeDir: overrides.homeDir } : {}),
+      ...(overrides.manifest ? { manifest: overrides.manifest } : {}),
+      ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
+      ...(overrides.spawn ? { spawn: overrides.spawn } : {}),
+      ...(overrides.helperReadyTimeoutMs !== undefined
+        ? { readyTimeoutMs: overrides.helperReadyTimeoutMs }
+        : {}),
+      ...(overrides.helperStopTimeoutMs !== undefined
+        ? { stopTimeoutMs: overrides.helperStopTimeoutMs }
+        : {}),
+      now: this.now,
+      log,
+      onChange: (reason) => this.onHelperChange(reason),
+      onMessage: (message) => this.onHelperMessage(message)
+    }
+    this.helper =
+      overrides.helper ??
+      new HelperManager(helperOptions)
+
+    this.tracker = new AgentTracker({
+      host: this.host,
+      now: this.now,
+      log,
+      onChange: (reason) => this.pushState(`agent:${reason}`)
+    })
+
+    this.botAvatars =
+      overrides.avatarResolver ??
+      new BotAvatarStore({
+        ...(overrides.homeDir !== undefined ? { homeDir: overrides.homeDir } : {}),
+        ...(overrides.env ? { env: overrides.env } : {}),
+        ...(overrides.nodePlatform ? { platform: overrides.nodePlatform } : {}),
+        log: (message) => log(message)
+      })
+    const cliBridge: BotCli = {
+      listBots: () => this.getCli().listBots(),
+      listItems: (bot, options) => this.getCli().listItems(bot, options),
+      listChats: (bot, options) => this.getCli().listChats(bot, options)
+    }
+    this.botTracker = new BotTracker({
+      cli: cliBridge,
+      avatars: this.botAvatars,
+      now: this.now,
+      log,
+      onChange: (reason) => this.pushState(`bot:${reason}`),
+      onNeedsYou: (items) => this.notifyNeedsYou(items),
+      enabled: true,
+      ...(overrides.botPollIntervalMs !== undefined
+        ? { baseIntervalMs: overrides.botPollIntervalMs }
+        : {}),
+      ...(overrides.botThrottledIntervalMs !== undefined
+        ? { throttledIntervalMs: overrides.botThrottledIntervalMs }
+        : {}),
+      ...(overrides.botActiveChatWindowMs !== undefined
+        ? { activeChatWindowMs: overrides.botActiveChatWindowMs }
+        : {}),
+      adaptive: { islandVisible: false, orcaVisible: true, orcaFocused: true },
+      ...(overrides.botTrackerOptions ?? {})
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // Activation / deactivation
+  // -------------------------------------------------------------------------
+
+  async activate(): Promise<void> {
+    if (this.activated) return
+    this.activated = true
+
+    await this.loadSettings()
+    await this.loadStorageFlags()
+
+    // Refresh the local Bot avatar index once before the first state frame so
+    // AgentTracker rows already have Bot avatars/names even when the Bot
+    // monitor is disabled or its first poll has not completed yet.
+    try {
+      this.initialAvatarSnapshot = await this.botAvatars.refresh()
+    } catch {
+      this.log('本地 Bot 头像索引初始化失败，已忽略')
+    }
+
+    this.registerCommandHandlers()
+    this.registerPanelHandlers()
+    this.registerEventHandlers()
+    this.registerThemeAndSettingsListeners()
+
+    try {
+      await this.helper.detect()
+    } catch (error) {
+      this.log(`Helper 检测失败：${describeError(error)}`)
+    }
+
+    if (!this.overrides.skipSnapshot) {
+      try {
+        await this.tracker.init()
+      } catch (error) {
+        this.log(`初始快照失败：${describeError(error)}`)
+      }
+    }
+
+    this.applySettingsSideEffects(this.settings, this.settings, true)
+    this.pushState('activate')
+
+    // Start the Bot monitor loop (a no-op until enabled). The first poll never
+    // notifies, so activation is quiet.
+    this.botTracker.start()
+
+    if (this.helperEnabled && this.islandVisible) {
+      try {
+        await this.tryStartIfAvailable()
+      } catch (error) {
+        this.log(`自动启动 Helper 失败：${describeError(error)}`)
+      }
+    }
+    this.pushState('activated')
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return
+    this.disposed = true
+    this.botTracker.stop()
+    for (const disposable of this.disposables.splice(0)) {
+      try {
+        disposable.dispose()
+      } catch {
+        // Disposal is best effort.
+      }
+    }
+    try {
+      await this.helper.dispose()
+    } catch (error) {
+      this.log(`停止 Helper 失败：${describeError(error)}`)
+    }
+  }
+
+  /** Test helper: resolves after pending microtasks of an action settle. */
+  async flushState(): Promise<void> {
+    if (this.actionInFlight) {
+      try {
+        await this.actionInFlight
+      } catch {
+        // Callers inspect the returned action result instead.
+      }
+    }
+    this.pushState('flush')
+  }
+
+  private log(message: string): void {
+    try {
+      this.orca.log(`[agent-island] ${message}`)
+    } catch {
+      // Logging must never throw.
+    }
+  }
+
+  private getCli(): OrcaCli {
+    if (this.cli) return this.cli
+    if (!this.cliInstance) {
+      try {
+        this.cliInstance = createOrcaCli({
+          ...(this.overrides.env ? { env: this.overrides.env } : {}),
+          ...(this.overrides.nodePlatform ? { platform: this.overrides.nodePlatform } : {})
+        })
+        this.cliResolveError = null
+      } catch (error) {
+        this.cliResolveError = error
+        throw error
+      }
+    }
+    return this.cliInstance
+  }
+  private cliInstance: OrcaCli | null = null
+
+  // -------------------------------------------------------------------------
+  // Settings & storage
+  // -------------------------------------------------------------------------
+
+  private async loadSettings(): Promise<void> {
+    let raw: unknown = null
+    if (this.host.has('settings.get')) {
+      try {
+        const result = await this.host.call<{ settings?: Record<string, JsonValue> }>('settings.get')
+        raw = isRecord(result) ? result.settings : null
+      } catch (error) {
+        this.log(`读取设置失败：${describeError(error)}`)
+      }
+    }
+    this.settings = parseSettings(raw ?? this.settings)
+    this.helper.setCustomPath(this.settings.helperBinaryPath)
+  }
+
+  private async loadStorageFlags(): Promise<void> {
+    try {
+      const visible = await this.orca.storage.get(VISIBLE_STORAGE_KEY)
+      if (typeof visible === 'boolean') this.islandVisible = visible
+    } catch (error) {
+      this.log(`读取 islandVisible 失败：${describeError(error)}`)
+    }
+    try {
+      const enabled = await this.orca.storage.get(HELPER_ENABLED_STORAGE_KEY)
+      if (typeof enabled === 'boolean') this.helperEnabled = enabled
+    } catch (error) {
+      this.log(`读取 helperEnabled 失败：${describeError(error)}`)
+    }
+    try {
+      const theme = await this.orca.storage.get(THEME_STORAGE_KEY)
+      if (theme === 'light' || theme === 'dark') this.theme = theme
+    } catch (error) {
+      this.log(`读取 islandTheme 失败：${describeError(error)}`)
+    }
+    try {
+      const position = await this.orca.storage.get(POSITION_STORAGE_KEY)
+      this.customPosition = sanitizeStoredPosition(position)
+    } catch (error) {
+      this.log(`读取 islandPosition 失败：${describeError(error)}`)
+    }
+  }
+
+  private async persistPosition(position: IslandPosition | null): Promise<void> {
+    try {
+      await this.orca.storage.set(POSITION_STORAGE_KEY, position as unknown as JsonValue)
+    } catch (error) {
+      this.log(`写入 ${POSITION_STORAGE_KEY} 失败：${describeError(error)}`)
+    }
+  }
+
+  private async persistTheme(mode: ThemeMode): Promise<void> {
+    try {
+      await this.orca.storage.set(THEME_STORAGE_KEY, mode)
+    } catch (error) {
+      this.log(`写入 ${THEME_STORAGE_KEY} 失败：${describeError(error)}`)
+    }
+  }
+
+  private async persistFlag(key: string, value: boolean): Promise<void> {
+    try {
+      await this.orca.storage.set(key, value)
+    } catch (error) {
+      this.log(`写入 ${key} 失败：${describeError(error)}`)
+    }
+  }
+
+  private async writeSetting(key: keyof IslandSettings, value: JsonValue): Promise<void> {
+    if (!this.host.has('settings.set')) return
+    try {
+      await this.host.call('settings.set', { key, value })
+    } catch (error) {
+      this.log(`写入设置 ${key} 失败：${describeError(error)}`)
+    }
+  }
+
+  private registerThemeAndSettingsListeners(): void {
+    try {
+      const disposable = this.orca.settings.onDidChange(() => {
+        void (async () => {
+          const previous = this.settings
+          await this.loadSettings()
+          this.applySettingsSideEffects(previous, this.settings, false)
+        })().catch((error) => this.log(`设置变更处理失败：${describeError(error)}`))
+      })
+      this.disposables.push(disposable)
+    } catch (error) {
+      this.log(`订阅设置变更失败：${describeError(error)}`)
+    }
+  }
+
+  private applySettingsSideEffects(
+    previous: IslandSettings,
+    next: IslandSettings,
+    initial: boolean
+  ): void {
+    this.botTracker.setEnabled(next.enableBotMonitor)
+    this.helper.setCustomPath(next.helperBinaryPath)
+    this.updateBotAdaptive()
+    if (!initial && previous.dockEdge !== next.dockEdge) {
+      if (this.suppressDockEdgeClear === next.dockEdge) {
+        this.suppressDockEdgeClear = null
+      } else {
+        this.suppressDockEdgeClear = null
+        this.customPosition = null
+        void this.persistPosition(null)
+      }
+    } else if (
+      !initial &&
+      this.suppressDockEdgeClear !== null &&
+      next.dockEdge === this.suppressDockEdgeClear
+    ) {
+      // The helper write echo arrived without an edge delta (the runtime had
+      // already applied dock_moved synchronously); consume the marker.
+      this.suppressDockEdgeClear = null
+    }
+    if (!initial && previous.helperBinaryPath !== next.helperBinaryPath) {
+      void this.handleCustomPathChanged().catch((error) =>
+        this.log(`应用 Helper 路径失败：${describeError(error)}`)
+      )
+    }
+    if (!initial) this.pushState('settings')
+  }
+
+  private async handleCustomPathChanged(): Promise<void> {
+    const before = this.helper.getStatus()
+    if (before.running || before.phase === 'starting') {
+      await this.helper.stop('custom-path-changed')
+    }
+    const status = await this.helper.detect()
+    if (status.phase === 'ready' && this.helperEnabled && this.islandVisible) {
+      const started = await this.helper.start()
+      if (started.phase === 'running') {
+        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+      }
+    }
+    this.pushState('custom-path')
+  }
+
+  // -------------------------------------------------------------------------
+  // Helper bridge
+  // -------------------------------------------------------------------------
+
+  private onHelperChange(reason: string): void {
+    this.pushState(`helper:${reason}`)
+  }
+
+  private onHelperMessage(message: HelperToWorkerMessage): void {
+    switch (message.type) {
+      case 'focus_terminal': {
+        if (message.itemId) this.tracker.markRead(message.itemId)
+        const entry = message.itemId ? this.tracker.getEntry(message.itemId) : undefined
+        const target: JumpTarget = {
+          type: 'terminal',
+          terminalId: message.terminalId,
+          ...(message.workspaceId
+            ? { workspaceId: message.workspaceId }
+            : entry?.target?.type === 'terminal' && entry.target.workspaceId
+              ? { workspaceId: entry.target.workspaceId }
+              : {})
+        }
+        void this.runJump(target).catch((error) => this.log(`focus_terminal 失败：${describeError(error)}`))
+        break
+      }
+      case 'focus_workspace': {
+        if (message.itemId) this.tracker.markRead(message.itemId)
+        void this.runJump({ type: 'workspace', workspaceId: message.workspaceId }).catch((error) =>
+          this.log(`focus_workspace 失败：${describeError(error)}`)
+        )
+        break
+      }
+      case 'open_bot_chat': {
+        if (message.itemId) this.tracker.markRead(message.itemId)
+        void this.runJump({ type: 'bot_chat', bot: message.bot, chatId: message.chatId }).catch((error) =>
+          this.log(`open_bot_chat 失败：${describeError(error)}`)
+        )
+        break
+      }
+      case 'dismiss_done': {
+        if (message.all === true) this.tracker.markAllRead()
+        else if (message.itemId) this.tracker.markRead(message.itemId)
+        break
+      }
+      case 'dock_moved': {
+        const edgeChanged = this.settings.dockEdge !== message.edge
+        const hasCoords =
+          typeof message.x === 'number' &&
+          Number.isFinite(message.x) &&
+          typeof message.y === 'number' &&
+          Number.isFinite(message.y)
+        const nextPosition = hasCoords
+          ? sanitizeStoredPosition({ x: message.x, y: message.y })
+          : null
+        const positionChanged = !samePosition(this.customPosition, nextPosition)
+        if (!edgeChanged && !positionChanged) break
+        if (edgeChanged) {
+          this.settings = applySettingsPatch(this.settings, { dockEdge: message.edge })
+          this.suppressDockEdgeClear = message.edge
+        }
+        // Update customPosition synchronously before writing settings so the
+        // asynchronous settings.onDidChange echo can never clear it.
+        this.customPosition = nextPosition
+        void this.persistPosition(nextPosition)
+        if (edgeChanged) {
+          void this.writeSetting('dockEdge', message.edge).catch(() => {})
+        }
+        this.pushState('dock-moved')
+        break
+      }
+      case 'orca_visibility_changed': {
+        // Returning to Orca must not clear unread items; only explicit
+        // dismiss / jump or leaving a workspace clears them.
+        this.orcaVisible = message.orcaVisible
+        this.orcaFocused = message.orcaFocused
+        this.updateBotAdaptive()
+        this.pushState('orca-visibility')
+        break
+      }
+      case 'ready': {
+        this.log(`Helper 就绪：v${message.helperVersion} (${message.platform})`)
+        this.pushState('helper-ready')
+        break
+      }
+      case 'error': {
+        this.log(`Helper 报告错误：${message.code} ${message.message}`)
+        this.pushState('helper-error')
+        break
+      }
+    }
+  }
+
+  private updateBotAdaptive(): void {
+    this.botTracker.setAdaptiveState({
+      islandVisible: this.computeIslandShown(),
+      orcaVisible: this.orcaVisible,
+      orcaFocused: this.orcaFocused
+    })
+  }
+
+  /** Whether the floating island is actually on screen right now. */
+  private computeIslandShown(): boolean {
+    if (!this.islandVisible) return false
+    if (!this.helper.getStatus().running) return false
+    switch (this.settings.visibility) {
+      case 'always':
+        return true
+      case 'when-unfocused':
+        return !this.orcaFocused
+      case 'when-minimized':
+      default:
+        return !this.orcaVisible
+    }
+  }
+
+  private async tryStartIfAvailable(): Promise<HelperStatusView> {
+    let status = this.helper.getStatus()
+    if (
+      status.running ||
+      status.phase === 'starting' ||
+      status.phase === 'downloading' ||
+      status.phase === 'verifying'
+    ) {
+      return status
+    }
+    if (status.phase !== 'ready') {
+      status = await this.helper.detect()
+    }
+    if (status.phase === 'ready') {
+      status = await this.helper.start()
+      if (status.phase === 'running') {
+        this.helperEnabled = true
+        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+      }
+    }
+    return status
+  }
+
+  // -------------------------------------------------------------------------
+  // Events
+  // -------------------------------------------------------------------------
+
+  private registerEventHandlers(): void {
+    const on = (event: 'agent.status.changed' | 'workspace.created' | 'workspace.removed' | 'workspace.changed', handler: (payload: never) => void): void => {
+      try {
+        const disposable = this.orca.events.on(event, handler as (payload: unknown) => void)
+        this.disposables.push(disposable)
+      } catch (error) {
+        this.log(`订阅事件 ${event} 失败：${describeError(error)}`)
+      }
+    }
+    on('agent.status.changed', (payload: AgentStatusChangedPayload) => this.onAgentStatusChanged(payload))
+    on('workspace.created', (payload: WorkspaceCreatedPayload) => {
+      void this.tracker
+        .handleWorkspaceCreated(payload)
+        .catch((error) => this.log(`workspace.created 处理失败：${describeError(error)}`))
+    })
+    on('workspace.removed', (payload: WorkspaceRemovedPayload) => {
+      try {
+        this.tracker.handleWorkspaceRemoved(payload)
+      } catch (error) {
+        this.log(`workspace.removed 处理失败：${describeError(error)}`)
+      }
+    })
+    on('workspace.changed', (payload: WorkspaceChangedPayload) => {
+      try {
+        this.tracker.handleWorkspaceChanged(payload)
+      } catch (error) {
+        this.log(`workspace.changed 处理失败：${describeError(error)}`)
+      }
+    })
+  }
+
+  private onAgentStatusChanged(payload: AgentStatusChangedPayload): void {
+    let transition: AgentTransition
+    try {
+      transition = this.tracker.handleAgentEvent(payload)
+    } catch (error) {
+      this.log(`agent.status.changed 处理失败：${describeError(error)}`)
+      return
+    }
+    if (!this.settings.enableNotifications) return
+    const entry = transition.entry
+    const title = clipText(entry.title || entry.workspaceName || 'Agent', 70)
+    if (transition.enteredTerminal) {
+      if (transition.state === 'failed') {
+        this.notify(
+          `agent-terminal:${entry.id}`,
+          `Agent 失败：${title}`,
+          clipText(entry.subtitle || '任务未完成，点击 Agent Island 查看详情。', 180)
+        )
+      } else {
+        this.notify(
+          `agent-terminal:${entry.id}`,
+          `Agent 完工：${title}`,
+          clipText(entry.subtitle || '任务已完成，点击 Agent Island 查看详情。', 180)
+        )
+      }
+    } else if (transition.enteredNeedsAttention) {
+      const label = transition.state === 'blocked' ? '需要你确认' : '等待你输入'
+      this.notify(
+        `agent-attention:${entry.id}`,
+        `Agent ${label}：${title}`,
+        clipText(entry.subtitle || '点击 Agent Island 跳转到对应终端。', 180)
+      )
+    }
+  }
+
+  private notifyNeedsYou(items: IslandItemView[]): void {
+    if (!this.settings.enableNotifications) return
+    for (const item of items) {
+      const bot = item.botName ? `Orca Bot「${item.botName}」` : 'Orca Bot'
+      const number = item.itemNumber !== undefined ? ` #${item.itemNumber}` : ''
+      this.notify(
+        `bot-needs-you:${item.id}`,
+        clipText(`${bot}需要你确认${number}`, 70),
+        clipText(item.question || item.title || '有待确认事项，点击 Agent Island 查看。', 180)
+      )
+    }
+  }
+
+  private notify(key: string, title: string, body: string): void {
+    if (!this.settings.enableNotifications) return
+    if (!this.host.has('notifications.show')) return
+    const now = this.now()
+    const last = this.lastNotifyAt.get(key) ?? 0
+    if (now - last < NOTIFY_COOLDOWN_MS) return
+    if (this.lastNotifyAt.size > 128) this.lastNotifyAt.clear()
+    this.lastNotifyAt.set(key, now)
+    void this.host
+      .call('notifications.show', { title: clipText(title, 120), body: clipText(body, 300) })
+      .catch((error) => this.log(`notifications.show 失败：${describeError(error)}`))
+  }
+
+  // -------------------------------------------------------------------------
+  // State & push
+  // -------------------------------------------------------------------------
+
+  /** Current local Bot avatar index for agent-item enrichment. */
+  private currentAvatarSnapshot(): BotAvatarSnapshot | null | undefined {
+    return (
+      this.botTracker.getAvatarSnapshot() ??
+      this.botAvatars.getSnapshot?.() ??
+      this.initialAvatarSnapshot
+    )
+  }
+
+  /** Enriches an AgentTracker item with local Bot avatar fields/name and a
+   *  bot_chat jump target when the raw entry has no target or only a workspace
+   *  fallback. Shared by panel state and jump handling so what the panel shows
+   *  is exactly what clicking it opens. */
+  private enrichAgentItem(
+    raw: IslandItemView,
+    avatarSnapshot: BotAvatarSnapshot | null | undefined
+  ): IslandItemView {
+    const workspacePath = this.tracker.getEntryWorkspacePath(raw.id)
+    const record = matchBotRecordForAgentItem(raw, workspacePath, avatarSnapshot)
+    if (!record) return raw
+    let item = applyBotAvatarFields(raw, record)
+    if (!item.botName) item = { ...item, botName: record.name }
+    const target = item.target
+    if (!target || target.type === 'workspace') {
+      const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id))
+      if (chatId) {
+        item = { ...item, target: { type: 'bot_chat', bot: record.name, chatId } }
+      }
+    }
+    return item
+  }
+
+  /** Builds the state view shown in the panel. */
+  getState(): IslandStateView {
+    const avatarSnapshot = this.currentAvatarSnapshot()
+    const agentItems = this.tracker
+      .getEntries()
+      .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
+    const botItems = this.botTracker.getEntries()
+    const items = sortItems(dedupeBotItems(agentItems, botItems))
+    const counts = countItems(items)
+    const referencedAvatarKeys = new Set(
+      items
+        .map((item) => item.avatarKey)
+        .filter((key): key is string => typeof key === 'string' && key.length > 0)
+    )
+    const avatarSource = avatarSnapshot?.dataUris ?? this.botTracker.getAvatarDataUris()
+    const avatars: Record<string, string> = {}
+    for (const key of [...referencedAvatarKeys].sort()) {
+      const uri = avatarSource[key]
+      if (typeof uri === 'string' && uri.length > 0) avatars[key] = uri
+    }
+    const helper = this.helper.getStatus()
+    const botMonitor = this.botTracker.getStatus()
+    const degraded = !helper.running
+    let degradedReason: string | null = null
+    if (degraded) {
+      degradedReason = helper.lastError
+        ? `${helper.lastError.title}：${helper.lastError.message}`
+        : `桌面悬浮岛 Helper 未运行（${helper.summary}）；状态栏、控制台与系统通知仍可用。`
+    }
+    return {
+      generatedAt: this.now(),
+      settings: { ...this.settings },
+      islandVisible: this.islandVisible,
+      counts,
+      items,
+      helper,
+      botMonitor,
+      degraded,
+      degradedReason,
+      protocolVersion: PROTOCOL_VERSION,
+      platform: helper.platform,
+      helperVersion: helper.version,
+      customPosition: this.customPosition ? { ...this.customPosition } : null,
+      avatars
+    }
+  }
+
+  /** Sends the latest snapshot/config/theme to the helper, updates the status
+   *  bar and posts the state to every open panel. Never throws. */
+  pushState(reason = 'change'): void {
+    if (this.disposed) return
+    try {
+      const state = this.getState()
+      const items = state.items.slice(0, MAX_SNAPSHOT_ITEMS).map(toSnapshotItem)
+      const candidate: SnapshotMessage = {
+        type: 'snapshot',
+        seq: ++this.snapshotSeq,
+        generatedAt: state.generatedAt,
+        counts: state.counts,
+        items
+      }
+      const snapshot = fitSnapshotMessage(candidate)
+      this.helper.setConfig({
+        visible: this.islandVisible,
+        visibility: this.settings.visibility,
+        dockEdge: this.settings.dockEdge,
+        monitorBot: this.settings.enableBotMonitor,
+        position: this.customPosition ? { ...this.customPosition } : null,
+        scale: this.settings.islandScale
+      })
+      this.helper.setTheme(this.theme)
+      this.helper.setSnapshot(snapshot)
+      this.helper.setAvatars(state.avatars ?? {})
+      void this.updateStatusBar(state).catch((error) =>
+        this.log(`statusBar.update 失败：${describeError(error)}`)
+      )
+      const panelSignature = panelStateSignature(state)
+      if (panelSignature !== this.lastPanelStateSignature) {
+        this.lastPanelStateSignature = panelSignature
+        try {
+          this.orca.panels.post(PANEL_STATE_EVENT, state)
+        } catch (error) {
+          this.log(`panels.post 失败：${describeError(error)}`)
+        }
+      }
+      this.updateBotAdaptive()
+      void reason
+    } catch (error) {
+      this.log(`状态推送失败：${describeError(error)}`)
+    }
+  }
+
+  private async updateStatusBar(state: IslandStateView): Promise<void> {
+    if (!this.host.has('statusBar.update')) return
+    const counts: IslandCounts = state.counts
+    const parts: string[] = []
+    if (counts.needsYou > 0) parts.push(`${counts.needsYou} 待确认`)
+    if (counts.unreadDone > 0) parts.push(`${counts.unreadDone} 完工`)
+    if (counts.working > 0) parts.push(`${counts.working} 运行中`)
+    const text = parts.length > 0 ? `Island · ${parts.join(' · ')}` : 'Agent Island'
+    const tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' =
+      counts.needsYou > 0
+        ? 'warning'
+        : counts.unreadDone > 0
+          ? 'success'
+          : counts.working > 0
+            ? 'accent'
+            : 'neutral'
+    const helperLabel = state.helper.running ? '悬浮岛运行中' : state.helper.summary
+    const tooltip = `Agent Island · ${helperLabel}${this.islandVisible ? '' : ' · 悬浮岛已关闭'} · 点击切换悬浮岛显示`
+    await this.host.call('statusBar.update', {
+      id: STATUS_BAR_ID,
+      text: clipText(text, 60),
+      icon: 'agent',
+      tone,
+      tooltip: clipText(tooltip, 240),
+      visible: true
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // Panel requests
+  // -------------------------------------------------------------------------
+
+  private registerPanelHandlers(): void {
+    const handlers: Record<
+      (typeof PANEL_REQUEST_NAMES)[number],
+      (input: unknown) => Promise<unknown> | unknown
+    > = {
+      'island.getState': () => this.getState(),
+      'island.refresh': () => this.handleRefreshRequest(),
+      'island.toggle': (input) => this.handleToggleRequest(input),
+      'island.dismiss': (input) => this.handleDismissRequest(input),
+      'island.jump': (input) => this.handleJumpRequest(input),
+      'island.settings.update': (input) => this.handleSettingsUpdateRequest(input),
+      'island.theme.sync': (input) => this.handleThemeSyncRequest(input),
+      'island.helper.download': () => this.handleHelperDownloadRequest(),
+      'island.helper.restart': () => this.handleHelperRestartRequest(),
+      'island.position.reset': () => this.handlePositionResetRequest()
+    }
+    for (const name of PANEL_REQUEST_NAMES) {
+      try {
+        const handler = (input: unknown): unknown => {
+          const run = async (): Promise<unknown> => {
+            try {
+              return await handlers[name](input)
+            } catch (error) {
+              this.log(`请求 ${name} 失败：${describeError(error)}`)
+              if (name === 'island.getState' || name === 'island.refresh') {
+                return this.getState()
+              }
+              if (name === 'island.jump') {
+                const failure: JumpResponse = {
+                  ok: false,
+                  target: null,
+                  steps: [],
+                  error: { code: 'action_failed', message: `操作失败：${describeError(error)}` },
+                  state: this.getState()
+                }
+                return failure
+              }
+              const failure: IslandActionResult = {
+                ok: false,
+                error: `操作失败：${describeError(error)}`,
+                state: this.getState()
+              }
+              return failure
+            }
+          }
+          const promise = run()
+          this.actionInFlight = promise
+          void promise.finally(() => {
+            if (this.actionInFlight === promise) this.actionInFlight = null
+          })
+          return promise
+        }
+        const disposable = this.orca.panels.handle(name, handler as never)
+        this.disposables.push(disposable)
+      } catch (error) {
+        this.log(`注册面板请求 ${name} 失败：${describeError(error)}`)
+      }
+    }
+  }
+
+  private async handleRefreshRequest(): Promise<IslandStateView> {
+    try {
+      await this.tracker.refresh()
+    } catch (error) {
+      this.log(`刷新 Agent 状态失败：${describeError(error)}`)
+    }
+    if (this.settings.enableBotMonitor) {
+      try {
+        await this.botTracker.pollNow()
+      } catch (error) {
+        this.log(`刷新 Bot 状态失败：${describeError(error)}`)
+      }
+    }
+    const status = this.helper.getStatus()
+    if (
+      !status.running &&
+      status.phase !== 'starting' &&
+      status.phase !== 'downloading' &&
+      status.phase !== 'verifying'
+    ) {
+      try {
+        await this.helper.detect()
+      } catch (error) {
+        this.log(`重新检测 Helper 失败：${describeError(error)}`)
+      }
+    }
+    this.pushState('refresh')
+    return this.getState()
+  }
+
+  private async handleToggleRequest(input: unknown): Promise<IslandActionResult> {
+    if (!isRecord(input) || typeof (input as Partial<IslandToggleInput>).visible !== 'boolean') {
+      return { ok: false, error: '缺少 visible 参数。', state: this.getState() }
+    }
+    return this.setIslandVisible((input as unknown as IslandToggleInput).visible)
+  }
+
+  private async handleDismissRequest(input: unknown): Promise<IslandActionResult> {
+    let id: string | undefined
+    let all = false
+    if (input !== undefined && input !== null) {
+      if (!isRecord(input)) return { ok: false, error: '参数格式无效。', state: this.getState() }
+      const typed = input as IslandDismissInput
+      if (typed.id !== undefined) {
+        if (typeof typed.id !== 'string' || !typed.id.trim()) {
+          return { ok: false, error: 'id 必须是非空字符串。', state: this.getState() }
+        }
+        id = typed.id
+      }
+      if (typed.all !== undefined) {
+        if (typeof typed.all !== 'boolean') {
+          return { ok: false, error: 'all 必须是布尔值。', state: this.getState() }
+        }
+        all = typed.all
+      }
+    }
+    if (all) this.tracker.markAllRead()
+    else if (id) this.tracker.markRead(id)
+    else this.tracker.markAllRead()
+    this.pushState('dismiss')
+    return { ok: true, state: this.getState() }
+  }
+
+  private async handleJumpRequest(input: unknown): Promise<JumpResponse> {
+    const id = isRecord(input) && typeof input.id === 'string' ? input.id.trim() : ''
+    if (!id) {
+      return {
+        ok: false,
+        target: null,
+        steps: [],
+        error: { code: 'invalid_params', message: '缺少条目 id。' },
+        state: this.getState()
+      }
+    }
+    return this.jumpToItem(id)
+  }
+
+  private async handleSettingsUpdateRequest(input: unknown): Promise<IslandActionResult> {
+    const validated = validateSettingsPatch(input)
+    if (!validated.ok) {
+      return { ok: false, error: validated.error, state: this.getState() }
+    }
+    const patch = validated.patch
+    const previous = this.settings
+    // Persist first so the Settings page and the panel never disagree.
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue
+      await this.writeSetting(key as keyof IslandSettings, value as JsonValue)
+    }
+    this.settings = applySettingsPatch(this.settings, patch)
+    this.applySettingsSideEffects(previous, this.settings, false)
+    this.pushState('settings-update')
+    return { ok: true, state: this.getState() }
+  }
+
+  private async handleThemeSyncRequest(input: unknown): Promise<IslandActionResult> {
+    if (!isRecord(input)) {
+      return { ok: false, error: 'invalid_input: 参数格式无效。', state: this.getState() }
+    }
+    const mode = (input as Partial<IslandThemeSyncInput>).mode
+    if (mode !== 'light' && mode !== 'dark') {
+      return { ok: false, error: 'invalid_input: mode 必须是 light 或 dark。', state: this.getState() }
+    }
+    await this.persistTheme(mode)
+    if (this.theme !== mode) {
+      this.theme = mode
+      this.pushState('theme-sync')
+    }
+    return { ok: true, state: this.getState() }
+  }
+
+  private async handleHelperDownloadRequest(): Promise<IslandActionResult> {
+    return this.downloadAndEnableHelper()
+  }
+
+  private async handleHelperRestartRequest(): Promise<IslandActionResult> {
+    return this.restartHelper()
+  }
+
+  private async handlePositionResetRequest(): Promise<IslandActionResult> {
+    this.customPosition = null
+    await this.persistPosition(null)
+    this.pushState('position-reset')
+    return { ok: true, state: this.getState() }
+  }
+
+  // -------------------------------------------------------------------------
+  // Actions
+  // -------------------------------------------------------------------------
+
+  private async setIslandVisible(visible: boolean): Promise<IslandActionResult> {
+    this.islandVisible = visible
+    await this.persistFlag(VISIBLE_STORAGE_KEY, visible)
+    if (visible && this.helperEnabled) {
+      try {
+        await this.tryStartIfAvailable()
+      } catch (error) {
+        this.log(`启动 Helper 失败：${describeError(error)}`)
+      }
+    }
+    this.pushState('toggle-island')
+    return { ok: true, state: this.getState() }
+  }
+
+  private async downloadAndEnableHelper(): Promise<IslandActionResult> {
+    const status = await this.helper.downloadAndEnable()
+    if (status.phase === 'running') {
+      this.helperEnabled = true
+      this.islandVisible = true
+      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+      await this.persistFlag(VISIBLE_STORAGE_KEY, true)
+    }
+    this.pushState('helper-download')
+    const error =
+      status.phase === 'running'
+        ? undefined
+        : status.lastError
+          ? `${status.lastError.title}：${status.lastError.message}`
+          : 'Helper 未能启动，请查看下方状态与错误指引。'
+    return {
+      ok: status.phase === 'running',
+      ...(error ? { error } : {}),
+      state: this.getState()
+    }
+  }
+
+  private async restartHelper(): Promise<IslandActionResult> {
+    const status = await this.helper.restart()
+    if (status.phase === 'running') {
+      this.helperEnabled = true
+      this.islandVisible = true
+      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+      await this.persistFlag(VISIBLE_STORAGE_KEY, true)
+    }
+    this.pushState('helper-restart')
+    const error =
+      status.phase === 'running'
+        ? undefined
+        : status.lastError
+          ? `${status.lastError.title}：${status.lastError.message}`
+          : 'Helper 未启动，请查看下方状态与错误指引。'
+    return {
+      ok: status.phase === 'running',
+      ...(error ? { error } : {}),
+      state: this.getState()
+    }
+  }
+
+  private jumpDeps(): JumpDeps {
+    return {
+      focusWindow: () => this.getCli().focusMainWindow(),
+      hasHost: (method) => this.host.has(method),
+      callHost: (method, params) => this.host.call(method, params),
+      openBotChat: (chatId, bot) => this.getCli().openBotChat(chatId, bot),
+      log: (message) => this.log(message)
+    }
+  }
+
+  /** Executes a jump target (item id from the panel, or target from helper). */
+  async jumpToItem(id: string): Promise<JumpResponse> {
+    const rawEntry = this.tracker.getEntry(id)
+    const entry = rawEntry
+      ? this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot())
+      : this.botTracker.getEntries().find((item) => item.id === id)
+    if (!entry) {
+      return {
+        ok: false,
+        target: null,
+        steps: [],
+        error: { code: 'unknown_item', message: '条目不存在或已结束。' },
+        state: this.getState()
+      }
+    }
+    if (entry.unread) this.tracker.markRead(entry.id)
+    const target = entry.target
+    if (!target) {
+      return {
+        ok: false,
+        target: null,
+        steps: [],
+        error: { code: 'no_target', message: '该条目没有可跳转的目标。' },
+        state: this.getState()
+      }
+    }
+    return this.runJump(target)
+  }
+
+  /** Runs the click-to-jump sequence and pushes the latest state. Never throws. */
+  async runJump(target: JumpTarget): Promise<JumpResponse> {
+    let result: JumpResponse
+    try {
+      result = await executeJump(this.jumpDeps(), target)
+    } catch (error) {
+      result = {
+        ok: false,
+        target,
+        steps: [],
+        error: { code: 'action_failed', message: `跳转失败：${describeError(error)}` }
+      }
+    }
+    this.pushState('jump')
+    return { ...result, state: this.getState() }
+  }
+
+  // -------------------------------------------------------------------------
+  // Commands
+  // -------------------------------------------------------------------------
+
+  private registerCommandHandlers(): void {
+    const register = (id: string, handler: () => Promise<string> | string): void => {
+      try {
+        const disposable = this.orca.commands.register(id, () => {
+          const run = async (): Promise<string> => {
+            try {
+              return await handler()
+            } catch (error) {
+              this.log(`命令 ${id} 失败：${describeError(error)}`)
+              return `操作失败：${describeError(error)}`
+            }
+          }
+          const promise = run()
+          this.actionInFlight = promise
+          void promise.finally(() => {
+            if (this.actionInFlight === promise) this.actionInFlight = null
+          })
+          return promise
+        })
+        this.disposables.push(disposable)
+      } catch (error) {
+        this.log(`注册命令 ${id} 失败：${describeError(error)}`)
+      }
+    }
+
+    register('agent-island.toggle', async () => {
+      const result = await this.setIslandVisible(!this.islandVisible)
+      const helper = result.state.helper
+      if (!this.islandVisible) return 'Agent Island 悬浮岛已关闭（状态栏与控制台仍可用）。'
+      if (helper.running) return 'Agent Island 悬浮岛已开启。'
+      return `Agent Island 已开启，但桌面悬浮岛未运行：${helper.summary}`
+    })
+
+    register('agent-island.open', async () => {
+      return this.openConsole()
+    })
+
+    register('agent-island.helper.restart', async () => {
+      const result = await this.restartHelper()
+      if (result.ok) return '桌面悬浮岛 Helper 已重启。'
+      return `Helper 未启动：${result.error ?? result.state.helper.summary}`
+    })
+
+    register('agent-island.refresh', async () => {
+      const state = await this.handleRefreshRequest()
+      const { counts } = state
+      return `Agent Island 已刷新：${counts.needsYou} 待确认，${counts.working} 运行中，${counts.unreadDone} 完工未读，${counts.total} 条目。`
+    })
+  }
+
+  private async openConsole(): Promise<string> {
+    const cli = this.getCli()
+    let key: string | null = null
+    try {
+      const plugins = await cli.listPlugins()
+      const match = plugins.find(
+        (plugin) => plugin.name === 'Agent Island' || /orca-agent-island/i.test(plugin.repository)
+      )
+      if (match) key = match.pluginKey
+    } catch (error) {
+      this.log(`查找插件 key 失败：${describeError(error)}`)
+    }
+    if (!key) return '未找到已加载的 Agent Island 插件 key，请点击右侧边栏的 Agent Island 图标打开控制台。'
+    try {
+      await cli.openPanel(key, PANEL_ID)
+      return '已在右侧边栏打开 Agent Island 控制台。'
+    } catch (error) {
+      this.log(`打开控制台失败：${describeError(error)}`)
+      return `无法自动打开控制台（${describeError(error)}）；请点击右侧边栏的 Agent Island 图标。`
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Worker entry points
+// ---------------------------------------------------------------------------
+
+let activeRuntime: AgentIslandRuntime | null = null
+let runtimeOverrides: RuntimeOverrides = {}
+
+/** Test seam: overrides applied to the next `activate`. */
+export function setRuntimeOverrides(overrides: RuntimeOverrides): void {
+  runtimeOverrides = overrides
+}
+
+export async function activateWith(orca: OrcaWorkerApi, overrides: RuntimeOverrides = {}): Promise<AgentIslandRuntime> {
+  if (activeRuntime) await activeRuntime.dispose()
+  const runtime = new AgentIslandRuntime(orca, overrides)
+  activeRuntime = runtime
+  await runtime.activate()
+  return runtime
+}
+
+/** Orca calls the DEFAULT export once when the worker starts. */
+export default async function activate(orca: OrcaWorkerApi): Promise<void> {
+  try {
+    await activateWith(orca, runtimeOverrides)
+    runtimeOverrides = {}
+  } catch (error) {
+    try {
+      orca.log(`[agent-island] 激活失败：${describeError(error)}`)
+    } catch {
+      // Nothing else to do.
+    }
+  }
+}
+
+/** Awaited by Orca (up to 2 s) before it stops the worker. */
+export async function deactivate(): Promise<void> {
+  const runtime = activeRuntime
+  activeRuntime = null
+  if (!runtime) return
+  try {
+    await runtime.dispose()
+  } catch {
+    // Best effort.
+  }
+}
+
+export { normalizeHelperPath }
