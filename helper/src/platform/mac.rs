@@ -19,15 +19,16 @@ use core_graphics::window::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSColor, NSEvent, NSFloatingWindowLevel, NSPanel, NSRunningApplication, NSScreen, NSView,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
-    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidHideApplicationNotification,
-    NSWorkspaceDidUnhideApplicationNotification,
+    NSApplication, NSApplicationActivationPolicy,
+    NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSColor, NSEvent, NSFloatingWindowLevel, NSPanel, NSRunningApplication,
+    NSScreen, NSView, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidUnhideApplicationNotification,
 };
-use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize};
 use raw_window_handle::{
     AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle,
 };
@@ -36,7 +37,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use wry::{WebView, WebViewBuilder};
 
-use crate::drag::{drag_origin, drag_should_finish, DragTickScheduler};
+use crate::drag::{drag_origin, drag_should_finish_with_button_latch, DragTickScheduler};
 use crate::engine::Engine;
 use crate::layout::{place_detailed, settle_free_drag, PixelRect, WorkArea};
 use crate::orca::{aggregate_macos_orca, MacRunningApp, MacWindow};
@@ -82,6 +83,47 @@ fn exit_now() -> ! {
 /// can mount a child WKWebView without creating its own tao window.
 struct PanelHost {
     view: NonNull<c_void>,
+}
+
+define_class!(
+    /// Borderless non-activating `NSPanel` subclass so child WKWebView clicks,
+    /// hovers, wheel scrolling and keyboard activation work without activating
+    /// the helper app or stealing focus from the foreground app.
+    #[unsafe(super(NSPanel))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentIslandPanel"]
+    struct AgentIslandPanel;
+
+    impl AgentIslandPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+    }
+);
+
+impl AgentIslandPanel {
+    fn new(
+        mtm: MainThreadMarker,
+        content_rect: NSRect,
+        style: NSWindowStyleMask,
+    ) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(());
+        unsafe {
+            msg_send![
+                super(this),
+                initWithContentRect: content_rect,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false,
+            ]
+        }
+    }
 }
 
 impl HasWindowHandle for PanelHost {
@@ -212,6 +254,7 @@ struct MacDragState {
     start_origin: (f64, f64),
     current_origin: (f64, f64),
     started_at: Instant,
+    saw_button_down: bool,
 }
 
 struct MacApp {
@@ -352,22 +395,30 @@ impl MacApp {
         let frame = self.panel.frame();
         let start_origin = (frame.origin.x, frame.origin.y);
         let started_at = Instant::now();
+        let saw_button_down = NSEvent::pressedMouseButtons() & 1 != 0;
         self.drag = Some(MacDragState {
             start_mouse: (mouse.x, mouse.y),
             start_origin,
             current_origin: start_origin,
             started_at,
+            saw_button_down,
         });
         self.drag_scheduler.start(started_at);
     }
 
     fn drag_tick(&mut self, now: f64) {
-        let Some(drag) = self.drag else {
+        let Some(mut drag) = self.drag else {
             return;
         };
         let pressed = NSEvent::pressedMouseButtons() & 1 != 0;
+        if pressed && !drag.saw_button_down {
+            drag.saw_button_down = true;
+            if let Some(state) = self.drag.as_mut() {
+                state.saw_button_down = true;
+            }
+        }
         let elapsed_ms = drag.started_at.elapsed().as_secs_f64() * 1000.0;
-        if drag_should_finish(elapsed_ms, pressed) {
+        if drag_should_finish_with_button_latch(elapsed_ms, pressed, drag.saw_button_down) {
             self.finish_drag(now);
             return;
         }
@@ -478,12 +529,19 @@ impl MacApp {
                     }
                     self.start_drag();
                 }
+                if fx.drag_end {
+                    self.finish_drag(now);
+                }
                 self.sync_window(now);
             }
             UserEvent::PollOrca => {
                 let (visible, focused) = query_orca();
                 let fx = self.engine.update_orca(visible, focused);
                 emit_all(&fx.emit);
+                self.sync_window(now);
+            }
+            UserEvent::ScreenChanged => {
+                self.last_rect = None;
                 self.sync_window(now);
             }
             UserEvent::Tick => {
@@ -567,16 +625,11 @@ pub fn run() -> ! {
         });
     }
 
-    // Create the non-activating floating panel.
+    // Create the non-activating floating panel via our borderless subclass.
     let initial_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 76.0));
     let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
-    let panel: Retained<NSPanel> = NSPanel::initWithContentRect_styleMask_backing_defer(
-        NSPanel::alloc(mtm),
-        initial_rect,
-        style,
-        NSBackingStoreType::Buffered,
-        false,
-    );
+    let panel_sub = AgentIslandPanel::new(mtm, initial_rect, style);
+    let panel: Retained<NSPanel> = Retained::into_super(panel_sub);
     panel.setFloatingPanel(true);
     panel.setBecomesKeyOnlyIfNeeded(true);
     panel.setHidesOnDeactivate(false);
@@ -622,6 +675,7 @@ pub fn run() -> ! {
             NSWorkspaceDidActivateApplicationNotification,
             NSWorkspaceDidHideApplicationNotification,
             NSWorkspaceDidUnhideApplicationNotification,
+            NSWorkspaceActiveSpaceDidChangeNotification,
         ]
     };
     for name in notification_names {
@@ -632,6 +686,26 @@ pub fn run() -> ! {
             });
         let token = unsafe {
             center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        blocks.push(block);
+        tokens.push(token);
+    }
+
+    // Relayout immediately when displays are attached/detached or scaled.
+    {
+        let screen_center = NSNotificationCenter::defaultCenter();
+        let screen_proxy = proxy.clone();
+        let block: RcBlock<dyn Fn(NonNull<NSNotification>)> =
+            RcBlock::new(move |_note: NonNull<NSNotification>| {
+                let _ = screen_proxy.send_event(UserEvent::ScreenChanged);
+            });
+        let token = unsafe {
+            screen_center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                None,
+                &block,
+            )
         };
         blocks.push(block);
         tokens.push(token);

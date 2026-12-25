@@ -114,7 +114,7 @@ describe('resolveOrcaCommand', () => {
 
   it('uses orca on macOS/Linux and throws cli_not_found when missing', () => {
     expect(
-      resolveOrcaCommand({ platform: 'darwin', env: {}, which: (name) => (name === 'orca' ? '/usr/local/bin/orca' : null), exists: () => false })
+      resolveOrcaCommand({ platform: 'darwin', env: {}, execPath: '/usr/bin/node', which: (name) => (name === 'orca' ? '/usr/local/bin/orca' : null), exists: () => false })
     ).toEqual({ command: '/usr/local/bin/orca', kind: 'exe' })
 
     try {
@@ -123,6 +123,50 @@ describe('resolveOrcaCommand', () => {
     } catch (error) {
       expect(error).toBeInstanceOf(OrcaCliError)
       expect((error as OrcaCliError).code).toBe('cli_not_found')
+    }
+  })
+
+  it('resolves the bundled CLI from macOS .app main and Helper execPath values', () => {
+    const bundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
+    expect(
+      resolveOrcaCommand({
+        platform: 'darwin',
+        env: {},
+        execPath: '/Applications/Orca.app/Contents/MacOS/Orca',
+        exists: (p) => p === bundled,
+        which: () => null
+      })
+    ).toEqual({ command: bundled, kind: 'exe' })
+
+    expect(
+      resolveOrcaCommand({
+        platform: 'darwin',
+        env: {},
+        execPath: '/Applications/Orca.app/Contents/Frameworks/Orca Helper (Plugin).app/Contents/MacOS/Orca Helper (Plugin)',
+        exists: (p) => p === bundled,
+        which: () => null
+      })
+    ).toEqual({ command: bundled, kind: 'exe' })
+  })
+
+  it('falls back to standard macOS app and Homebrew/local paths when GUI PATH lacks orca', () => {
+    const candidates = [
+      '/Applications/Orca.app/Contents/Resources/bin/orca',
+      '/Users/tester/Applications/Orca.app/Contents/Resources/bin/orca',
+      '/opt/homebrew/bin/orca',
+      '/usr/local/bin/orca',
+      '/Users/tester/.local/bin/orca'
+    ]
+    for (const candidate of candidates) {
+      expect(
+        resolveOrcaCommand({
+          platform: 'darwin',
+          env: { HOME: '/Users/tester' },
+          execPath: '/usr/bin/node',
+          exists: (p) => p === candidate,
+          which: () => null
+        })
+      ).toEqual({ command: candidate, kind: 'exe' })
     }
   })
 })

@@ -30,6 +30,7 @@ pub struct Effects {
     pub layout: bool,
     pub exit: bool,
     pub drag_start: bool,
+    pub drag_end: bool,
     pub page_ready: bool,
     pub rebuild: bool,
 }
@@ -41,6 +42,7 @@ impl Effects {
         self.layout |= other.layout;
         self.exit |= other.exit;
         self.drag_start |= other.drag_start;
+        self.drag_end |= other.drag_end;
         self.page_ready |= other.page_ready;
         self.rebuild |= other.rebuild;
     }
@@ -207,6 +209,9 @@ impl Engine {
                     fx.layout = true;
                 }
                 fx.drag_start = true;
+            }
+            IpcCommand::DragEnd => {
+                fx.drag_end = true;
             }
             IpcCommand::Jump(id) => {
                 if let Some(item) = self.state.find_item(&id) {

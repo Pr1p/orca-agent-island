@@ -112,6 +112,21 @@ pub fn drag_should_finish(elapsed_ms: f64, pointer_down: bool) -> bool {
     !pointer_down || !elapsed_ms.is_finite() || elapsed_ms > DRAG_TIMEOUT_MS as f64
 }
 
+/// Latch-aware drag finish check for macOS trackpads. Under macOS three-finger
+/// drag, `NSEvent::pressedMouseButtons() & 1` stays 0 for the whole gesture, so
+/// only treat `pointer_down == false` as a release once a physical button press
+/// was observed; three-finger drags finish via WebView `drag_end` or timeout.
+pub fn drag_should_finish_with_button_latch(
+    elapsed_ms: f64,
+    pointer_down: bool,
+    saw_button_down: bool,
+) -> bool {
+    if !elapsed_ms.is_finite() || elapsed_ms > DRAG_TIMEOUT_MS as f64 {
+        return true;
+    }
+    saw_button_down && !pointer_down
+}
+
 /// New free-floating origin (macOS points / NSWindow coordinates) from the
 /// cursor delta since the press. Size is preserved by the caller.
 pub fn drag_origin(
@@ -221,6 +236,23 @@ mod tests {
         assert!(drag_should_finish(f64::INFINITY, true));
         // Well beyond the webview heartbeat timeout, a held drag stays active.
         assert!(!drag_should_finish(8_500.0, true));
+    }
+
+    #[test]
+    fn button_latch_preserves_macos_three_finger_drag() {
+        // Three-finger drag never sets physical left-button bit 0.
+        assert!(!drag_should_finish_with_button_latch(16.0, false, false));
+        assert!(!drag_should_finish_with_button_latch(5_000.0, false, false));
+        // Safety timeout still terminates an orphaned three-finger drag.
+        assert!(drag_should_finish_with_button_latch(
+            DRAG_TIMEOUT_MS as f64 + 1.0,
+            false,
+            false
+        ));
+        assert!(drag_should_finish_with_button_latch(f64::NAN, false, false));
+        // Physical click-drag finishes immediately once released.
+        assert!(!drag_should_finish_with_button_latch(16.0, true, true));
+        assert!(drag_should_finish_with_button_latch(16.0, false, true));
     }
 
     #[test]

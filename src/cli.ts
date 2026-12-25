@@ -18,7 +18,7 @@
 //   * Failures are classified into stable codes for the panel and tests.
 import { execFile, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { win32 as winPath } from 'node:path'
+import { posix as posixPath, win32 as winPath } from 'node:path'
 
 export interface BotInfo {
   id: string
@@ -110,6 +110,14 @@ function bundledCliBesideApp(execPath: string, exists: (path: string) => boolean
   return exists(candidate) ? candidate : null
 }
 
+/** The CLI shipped inside a packaged macOS app bundle: `<Orca.app>/Contents/Resources/bin/orca`. */
+function bundledCliBesideMacApp(execPath: string, exists: (path: string) => boolean): string | null {
+  const match = execPath.match(/^(.+?\.app)\/Contents(?:\/|$)/)
+  if (!match) return null
+  const candidate = posixPath.join(match[1], 'Contents', 'Resources', 'bin', 'orca')
+  return exists(candidate) ? candidate : null
+}
+
 /**
  * Maps the desktop app executable to the real CLI when they share an app root.
  * A worker inherits ELECTRON_RUN_AS_NODE=1, so `Orca.exe bot list` would make
@@ -161,6 +169,9 @@ export function resolveOrcaCommand(options: ResolveOptions = {}): ResolvedComman
   if (platform === 'win32') {
     const bundled = bundledCliBesideApp(execPath, exists)
     if (bundled) return { command: bundled, kind: 'exe' }
+  } else if (platform === 'darwin') {
+    const bundled = bundledCliBesideMacApp(execPath, exists)
+    if (bundled) return { command: bundled, kind: 'exe' }
   }
 
   const names =
@@ -183,6 +194,19 @@ export function resolveOrcaCommand(options: ResolveOptions = {}): ResolvedComman
       ? winPath.join(localAppData, 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
       : ''
     if (fallback && exists(fallback)) return { command: fallback, kind: 'exe' }
+  } else if (platform === 'darwin') {
+    // GUI apps launched from Finder/Dock inherit a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin).
+    const home = (env.HOME ?? '').trim()
+    const fallbacks = [
+      '/Applications/Orca.app/Contents/Resources/bin/orca',
+      ...(home ? [posixPath.join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca')] : []),
+      '/opt/homebrew/bin/orca',
+      '/usr/local/bin/orca',
+      ...(home ? [posixPath.join(home, '.local', 'bin', 'orca')] : [])
+    ]
+    for (const fallback of fallbacks) {
+      if (exists(fallback)) return { command: fallback, kind: 'exe' }
+    }
   }
 
   throw new OrcaCliError(

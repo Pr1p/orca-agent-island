@@ -1277,6 +1277,13 @@
     dragging = true;
     dragStarted = false;
     dragPointerId = event.pointerId !== undefined ? event.pointerId : null;
+    if (dragPointerId !== null && typeof capsule.setPointerCapture === 'function') {
+      try {
+        capsule.setPointerCapture(dragPointerId);
+      } catch (err) {
+        void err;
+      }
+    }
     dragStartX = event.clientX || 0;
     dragStartY = event.clientY || 0;
     dragStartEdge = state.dockEdge;
@@ -1316,7 +1323,11 @@
     ) {
       return;
     }
+    var notifyEnd = dragStarted;
     clearDragState();
+    if (notifyEnd) {
+      send({ type: 'drag_end' });
+    }
   }
 
   function bindEvents() {

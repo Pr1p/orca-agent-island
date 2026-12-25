@@ -678,12 +678,19 @@ impl WinApp {
                     }
                     self.start_drag();
                 }
+                if fx.drag_end {
+                    self.finish_drag(now);
+                }
                 self.sync_window(now);
             }
             UserEvent::PollOrca => {
                 let (visible, focused) = query_orca();
                 let fx = self.engine.update_orca(visible, focused);
                 emit_all(&fx.emit);
+                self.sync_window(now);
+            }
+            UserEvent::ScreenChanged => {
+                self.last_rect = None;
                 self.sync_window(now);
             }
             UserEvent::Tick => {
