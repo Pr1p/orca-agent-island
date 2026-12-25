@@ -537,7 +537,7 @@ describe('remote server CLI wrappers and --environment validation', () => {
     const chatsEnv = fakeExec({
       ok: true,
       result: {
-        bot: { id: 'b1', name: 'OrcaBot' },
+        bot: { id: 'b1', name: 'RemoteBot' },
         chats: [
           {
             id: 'chat-1',
@@ -551,14 +551,14 @@ describe('remote server CLI wrappers and --environment validation', () => {
         ]
       }
     })
-    await makeCli(chatsEnv.exec).listChats('OrcaBot', { environment: 'remote-a' })
+    await makeCli(chatsEnv.exec).listChats('RemoteBot', { environment: 'remote-a' })
     expect(chatsEnv.calls[0].args).toEqual([
       'bot',
       'chats',
       '--environment',
       'remote-a',
       '--bot',
-      'OrcaBot',
+      'RemoteBot',
       '--json'
     ])
     expect(chatsEnv.calls[0].options.shell).toBe(false)
@@ -578,7 +578,7 @@ describe('remote server CLI wrappers and --environment validation', () => {
         ]
       }
     })
-    await makeCli(itemsEnv.exec).listItems('OrcaBot', { environment: 'remote-a', limit: 10 })
+    await makeCli(itemsEnv.exec).listItems('RemoteBot', { environment: 'remote-a', limit: 10 })
     expect(itemsEnv.calls[0].args).toEqual([
       'bot',
       'item',
@@ -586,7 +586,7 @@ describe('remote server CLI wrappers and --environment validation', () => {
       '--environment',
       'remote-a',
       '--bot',
-      'OrcaBot',
+      'RemoteBot',
       '--limit',
       '10',
       '--json'
@@ -594,14 +594,14 @@ describe('remote server CLI wrappers and --environment validation', () => {
     expect(itemsEnv.calls[0].options.shell).toBe(false)
 
     const openEnv = fakeExec({ ok: true, result: { opened: true } })
-    await makeCli(openEnv.exec).openBotChat('chat-1', 'OrcaBot', 'remote-a')
+    await makeCli(openEnv.exec).openBotChat('chat-1', 'RemoteBot', 'remote-a')
     expect(openEnv.calls[0].args).toEqual([
       'bot',
       'chats',
       'open',
       'chat-1',
       '--bot',
-      'OrcaBot',
+      'RemoteBot',
       '--environment',
       'remote-a',
       '--focus',

@@ -353,13 +353,13 @@ describe('executeJump — remote targets', () => {
     }
     const target: JumpTarget = {
       type: 'bot_chat',
-      bot: 'OrcaBot',
+      bot: 'RemoteBot',
       chatId: 'chat-r',
       environment: 'remote-a'
     }
     const result = await executeJump(deps, target)
     expect(result.ok).toBe(true)
-    expect(calls).toEqual([{ chatId: 'chat-r', bot: 'OrcaBot', environment: 'remote-a' }])
+    expect(calls).toEqual([{ chatId: 'chat-r', bot: 'RemoteBot', environment: 'remote-a' }])
     expect(h.calls).toEqual([{ name: 'focusWindow', args: [] }])
   })
 
@@ -367,7 +367,7 @@ describe('executeJump — remote targets', () => {
     const h = makeHarness({ bot: 'fail' })
     const result = await executeJump(h.deps, {
       type: 'bot_chat',
-      bot: 'OrcaBot',
+      bot: 'RemoteBot',
       chatId: 'chat-r',
       environment: 'remote-a'
     })
