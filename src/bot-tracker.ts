@@ -16,11 +16,14 @@
 import {
   OrcaCliError,
   isNeedsYou,
+  isValidEnvironmentSelector,
   type BotChat,
   type BotInfo,
+  type BotServerInfo,
   type ListItemsOptions,
   type OrcaCliItem
 } from './cli'
+import { RemoteBackoffTracker } from './remote-tracker'
 import { clipText } from './protocol'
 import {
   applyBotAvatarFields,
@@ -39,14 +42,17 @@ import {
 export const DEFAULT_BOT_POLL_INTERVAL_MS = 15_000
 export const DEFAULT_BOT_THROTTLED_INTERVAL_MS = 60_000
 export const DEFAULT_ACTIVE_CHAT_WINDOW_MS = 5 * 60_000
-export const DEFAULT_MAX_BOTS = 12
+export const DEFAULT_MAX_BOTS = 16
+export const DEFAULT_MAX_REMOTE_BOTS = 16
+export const DEFAULT_BOT_CONCURRENCY = 4
+export const DEFAULT_REMOTE_BOT_CONCURRENCY = 3
 export const DEFAULT_BOT_ITEM_LIMIT = 50
 
 /** The subset of the CLI wrapper the tracker needs; easy to fake in tests. */
 export interface BotCli {
   listBots(): Promise<BotInfo[]>
   listItems(bot: string, options?: ListItemsOptions): Promise<OrcaCliItem[]>
-  listChats(bot: string, options?: { all?: boolean }): Promise<BotChat[]>
+  listChats(bot: string, options?: { all?: boolean; environment?: string }): Promise<BotChat[]>
 }
 
 export interface AdaptivePollState {
@@ -118,15 +124,41 @@ function botItemState(item: OrcaCliItem): AgentState | null {
   }
 }
 
-function itemTarget(botName: string, item: OrcaCliItem, homeChatId: string | null): JumpTarget | undefined {
+function itemTarget(
+  botName: string,
+  item: OrcaCliItem,
+  homeChatId: string | null,
+  environment?: string
+): JumpTarget | undefined {
   const chatId = item.chat?.id || homeChatId
-  return chatId ? { type: 'bot_chat', bot: botName, chatId } : undefined
+  if (!chatId) return undefined
+  return {
+    type: 'bot_chat',
+    bot: botName,
+    chatId,
+    ...(environment ? { environment } : {})
+  }
 }
 
 interface BotEntryInternal {
   item: IslandItemView
   /** Fingerprint used to detect a changed question on an existing Needs you item. */
   fingerprint: string
+  /** True for a paired Remote Orca Server bot row. */
+  remote: boolean
+}
+
+interface BotPollResult {
+  entries: BotEntryInternal[]
+  errors: string[]
+  chatsOk: boolean
+  itemsOk: boolean
+}
+
+interface RemoteBotTask {
+  bot: BotInfo
+  selector: string
+  serverName: string
 }
 
 export interface BotAvatarResolver {
@@ -151,6 +183,16 @@ export interface BotTrackerOptions {
   throttledIntervalMs?: number
   activeChatWindowMs?: number
   maxBots?: number
+  /** Separate quota for paired remote bots so they never crowd out local bots. */
+  maxRemoteBots?: number
+  /** Bounded concurrency for local bots (default 4). */
+  concurrency?: number
+  /** Bounded concurrency for remote bots (default 3). */
+  remoteConcurrency?: number
+  /** Enable polling paired remote bots (default true; `enableRemoteMonitor`). */
+  enableRemoteMonitor?: boolean
+  remoteBackoffBaseMs?: number
+  remoteBackoffMaxMs?: number
   itemLimit?: number
   /** Initial adaptive state; defaults to island visible, Orca focused. */
   adaptive?: AdaptivePollState
@@ -171,11 +213,16 @@ export class BotTracker {
   private readonly throttledIntervalMs: number
   private readonly activeChatWindowMs: number
   private readonly maxBots: number
+  private readonly maxRemoteBots: number
+  private readonly localConcurrency: number
+  private readonly remoteConcurrency: number
+  private readonly remoteBackoff: RemoteBackoffTracker
   private readonly itemLimit: number
   private readonly setTimerFn: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   private readonly clearTimerFn: (timer: ReturnType<typeof setTimeout>) => void
 
   private enabled: boolean
+  private remoteEnabled: boolean
   private started = false
   private timer: ReturnType<typeof setTimeout> | null = null
   private adaptive: AdaptivePollState
@@ -189,6 +236,8 @@ export class BotTracker {
   private lastPolledAt: number | null = null
   private lastError: string | null = null
   private lastBotCount = 0
+  private lastRemoteBotCount = 0
+  private knownRemoteServers: BotServerInfo[] = []
   private currentDelay: BotPollDelay
   private pollErrorCount = 0
 
@@ -204,6 +253,14 @@ export class BotTracker {
     this.throttledIntervalMs = options.throttledIntervalMs ?? DEFAULT_BOT_THROTTLED_INTERVAL_MS
     this.activeChatWindowMs = options.activeChatWindowMs ?? DEFAULT_ACTIVE_CHAT_WINDOW_MS
     this.maxBots = options.maxBots ?? DEFAULT_MAX_BOTS
+    this.maxRemoteBots = options.maxRemoteBots ?? DEFAULT_MAX_REMOTE_BOTS
+    this.localConcurrency = options.concurrency ?? DEFAULT_BOT_CONCURRENCY
+    this.remoteConcurrency = options.remoteConcurrency ?? DEFAULT_REMOTE_BOT_CONCURRENCY
+    this.remoteBackoff = new RemoteBackoffTracker(
+      options.remoteBackoffBaseMs,
+      options.remoteBackoffMaxMs
+    )
+    this.remoteEnabled = options.enableRemoteMonitor ?? true
     this.itemLimit = options.itemLimit ?? DEFAULT_BOT_ITEM_LIMIT
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms))
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer))
@@ -263,11 +320,39 @@ export class BotTracker {
       this.lastError = null
       this.lastPolledAt = null
       this.lastBotCount = 0
+      this.lastRemoteBotCount = 0
+      this.remoteBackoff.reset()
       this.emitChange('disabled')
       return
     }
     this.emitChange('enabled')
     if (this.started && this.timer === null) this.pollAndReschedule()
+  }
+
+  /** Enables/disables paired remote bot polling (`enableRemoteMonitor`). */
+  setRemoteMonitorEnabled(enabled: boolean): void {
+    if (this.remoteEnabled === enabled) return
+    this.remoteEnabled = enabled
+    if (!enabled) {
+      const removedIds: string[] = []
+      this.entries = this.entries.filter((entry) => {
+        if (!entry.remote) return true
+        removedIds.push(entry.item.id)
+        return false
+      })
+      for (const id of removedIds) this.previousNeedsYou.delete(id)
+      this.remoteBackoff.reset()
+      this.lastRemoteBotCount = 0
+      this.emitChange('remote-disabled')
+      return
+    }
+    this.emitChange('remote-enabled')
+    if (this.started && this.enabled) void this.pollNow()
+  }
+
+  /** Remote server descriptors discovered from the latest `bot list` poll. */
+  getRemoteServers(): BotServerInfo[] {
+    return this.knownRemoteServers.map((server) => ({ ...server }))
   }
 
   /** Updates adaptive inputs and reschedules the timer when necessary. */
@@ -368,45 +453,99 @@ export class BotTracker {
       this.avatarSnapshot = null
     }
 
-    // Remote paired bots cannot be polled by this local CLI; filter them out
-    // before slicing so they never consume a `maxBots` slot.
-    const activeBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots)
-    const next: BotEntryInternal[] = []
+    // Remember remote server descriptors for RemoteTracker discovery
+    // (deduped by selector).
+    const knownServers: BotServerInfo[] = []
+    const seenServers = new Set<string>()
+    for (const bot of bots) {
+      if (!bot.remote || !bot.server) continue
+      const selector = (bot.server.on || bot.server.name || '').trim()
+      if (!selector || seenServers.has(selector)) continue
+      seenServers.add(selector)
+      knownServers.push({
+        name: bot.server.name || selector,
+        on: bot.server.on || selector
+      })
+    }
+    this.knownRemoteServers = knownServers
+
+    // Local and remote bots keep independent quotas so neither crowds out the
+    // other. Remote bots are skipped entirely while `enableRemoteMonitor` is off.
+    const localBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots)
+    const remoteCandidates = this.remoteEnabled
+      ? bots.filter((bot) => bot.remote && !bot.paused && bot.server).slice(0, this.maxRemoteBots)
+      : []
     const errors: string[] = []
-    const itemChatIds = new Set<string>()
-
-    for (const bot of activeBots) {
-      let chats: BotChat[] = []
-      let chatsOk = true
-      try {
-        chats = await this.cli.listChats(bot.name)
-      } catch (error) {
-        chatsOk = false
-        errors.push(`${bot.name}: ${describeError(error)}`)
+    const remoteEligible: RemoteBotTask[] = []
+    for (const bot of remoteCandidates) {
+      const server = bot.server
+      const selector = (server?.on || server?.name || '').trim()
+      if (!server || !selector || !isValidEnvironmentSelector(selector)) {
+        errors.push(`${bot.name}: 无效的远程服务器选择器`)
+        continue
       }
-      const homeChat = chats.find((chat) => chat.home) ?? null
+      remoteEligible.push({ bot, selector, serverName: server.name || selector })
+    }
+    const remoteTasks = remoteEligible.filter(
+      (task) => !this.remoteBackoff.shouldSkip(task.selector, now)
+    )
+    this.lastRemoteBotCount = remoteEligible.length
 
-      let items: OrcaCliItem[] = []
-      try {
-        items = await this.cli.listItems(bot.name, { limit: this.itemLimit })
-      } catch (error) {
-        errors.push(`${bot.name}: ${describeError(error)}`)
+    const localTaskFns = localBots.map((bot) => () => this.pollBot(bot, undefined, now))
+    const remoteTaskFns = remoteTasks.map((task) => () => this.pollBot(task.bot, task.selector, now))
+    // Bounded concurrency (default 4 local / 3 remote). Local bots always run
+    // to completion before remote bots, so a stalled/offline remote server can
+    // never hold back or delay local bot polling.
+    const gate = createConcurrencyGate(this.localConcurrency)
+    const localResults = await runTaskPool(localTaskFns, this.localConcurrency, gate)
+    const remoteResults = await runTaskPool(remoteTaskFns, this.remoteConcurrency, gate)
+
+    const next: BotEntryInternal[] = []
+    for (const result of localResults) {
+      errors.push(...result.errors)
+      next.push(...result.entries)
+    }
+
+    const serverOutcomes = new Map<
+      string,
+      { ok: number; failed: number; lastError: string | null; name: string }
+    >()
+    remoteTasks.forEach((task, index) => {
+      const result = remoteResults[index]
+      errors.push(...result.errors)
+      next.push(...result.entries)
+      const outcome = serverOutcomes.get(task.selector) ?? {
+        ok: 0,
+        failed: 0,
+        lastError: null as string | null,
+        name: task.serverName
       }
-
-      for (const item of items) {
-        const state = botItemState(item)
-        if (!state) continue
-        if (item.chat?.id) itemChatIds.add(item.chat.id)
-        const entry = this.buildItemEntry(bot, item, state, homeChat, now)
-        if (entry) next.push(entry)
+      if (result.chatsOk) outcome.ok += 1
+      else {
+        outcome.failed += 1
+        outcome.lastError = outcome.lastError ?? result.errors[0] ?? null
       }
-
-      if (chatsOk) {
-        for (const chat of chats) {
-          if (itemChatIds.has(chat.id)) continue
-          if (!isActiveBotChat(chat, now, this.activeChatWindowMs)) continue
-          next.push(this.buildChatEntry(bot, chat, now))
+      if (result.itemsOk) outcome.ok += 1
+      else {
+        outcome.failed += 1
+        outcome.lastError = outcome.lastError ?? result.errors[0] ?? null
+      }
+      serverOutcomes.set(task.selector, outcome)
+    })
+    for (const [selector, outcome] of serverOutcomes) {
+      if (outcome.failed > 0) {
+        const failure = this.remoteBackoff.recordFailure(
+          selector,
+          now,
+          outcome.lastError ?? '远程 Bot 轮询失败'
+        )
+        if (failure.shouldLog) {
+          this.log(
+            `远程 Bot 服务器 ${outcome.name} 轮询失败（连续 ${failure.failures} 次，${Math.round(failure.delayMs / 1000)} 秒后重试）：${outcome.lastError ?? ''}`
+          )
         }
+      } else if (outcome.ok > 0) {
+        this.remoteBackoff.recordSuccess(selector, now)
       }
     }
 
@@ -421,7 +560,7 @@ export class BotTracker {
     const previousSignature = entriesSignature(this.entries)
     const changed = !this.hasPolled || signature !== previousSignature
     this.entries = next
-    this.lastBotCount = activeBots.length
+    this.lastBotCount = localBots.length + remoteEligible.length
     this.lastPolledAt = now
     this.lastError = errors.length > 0 ? errors.join('；') : null
     this.pollErrorCount = errors.length > 0 ? this.pollErrorCount + 1 : 0
@@ -452,27 +591,85 @@ export class BotTracker {
     }
   }
 
+  private async pollBot(
+    bot: BotInfo,
+    environment: string | undefined,
+    now: number
+  ): Promise<BotPollResult> {
+    const entries: BotEntryInternal[] = []
+    const errors: string[] = []
+    let chatsOk = true
+    let itemsOk = true
+
+    let chats: BotChat[] = []
+    try {
+      chats = environment
+        ? await this.cli.listChats(bot.name, { environment })
+        : await this.cli.listChats(bot.name)
+    } catch (error) {
+      chatsOk = false
+      errors.push(`${bot.name}: ${describeError(error)}`)
+    }
+    const homeChat = chats.find((chat) => chat.home) ?? null
+
+    let items: OrcaCliItem[] = []
+    try {
+      items = await this.cli.listItems(
+        bot.name,
+        environment ? { limit: this.itemLimit, environment } : { limit: this.itemLimit }
+      )
+    } catch (error) {
+      itemsOk = false
+      errors.push(`${bot.name}: ${describeError(error)}`)
+    }
+
+    const itemChatIds = new Set<string>()
+    for (const item of items) {
+      const state = botItemState(item)
+      if (!state) continue
+      if (item.chat?.id) itemChatIds.add(item.chat.id)
+      const entry = this.buildItemEntry(bot, item, state, homeChat, now, environment)
+      if (entry) entries.push(entry)
+    }
+
+    if (chatsOk) {
+      for (const chat of chats) {
+        if (itemChatIds.has(chat.id)) continue
+        if (!isActiveBotChat(chat, now, this.activeChatWindowMs)) continue
+        entries.push(this.buildChatEntry(bot, chat, now, environment))
+      }
+    }
+
+    return { entries, errors, chatsOk, itemsOk }
+  }
+
   private buildItemEntry(
     bot: BotInfo,
     item: OrcaCliItem,
     state: AgentState,
     homeChat: BotChat | null,
-    now: number
+    now: number,
+    environment?: string
   ): BotEntryInternal | null {
     const title = clipText(
       item.title || item.question || `${bot.name} 事项 #${item.number}`,
       200
     )
-    const target = itemTarget(bot.name, item, homeChat?.id ?? null)
+    const target = itemTarget(bot.name, item, homeChat?.id ?? null, environment)
     const question = clipText(item.question ?? item.description ?? '', 400)
+    const serverName = bot.server?.name || bot.server?.on || environment || ''
+    const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : ''
+    const id = environment
+      ? `bot:item:${environment}:${bot.name}:${item.number}`
+      : `bot:item:${bot.name}:${item.number}`
     const baseView: IslandItemView = {
-      id: `bot:item:${bot.name}:${item.number}`,
+      id,
       kind: 'bot',
       source: 'bot_item',
       state,
       unread: false,
       title,
-      subtitle: `Bot · ${bot.name} · #${item.number}`,
+      subtitle: `${remotePrefix}Bot · ${bot.name} · #${item.number}`,
       agent: bot.agent || undefined,
       startedAt: item.createdAt ?? item.updatedAt ?? now,
       updatedAt: item.updatedAt || now,
@@ -480,35 +677,59 @@ export class BotTracker {
       ...(target ? { target } : {}),
       ...(question ? { question } : {}),
       botName: bot.name,
-      itemNumber: item.number
+      itemNumber: item.number,
+      ...(environment ? { hostLabel: clipText(serverName, 120) } : {})
     }
     const view = applyBotAvatarFields(baseView, this.avatarFor(bot))
     const fingerprint = `${state}|${item.updatedAt}|${question}|${item.rawStatus}`
-    return { item: view, fingerprint }
+    return { item: view, fingerprint, remote: Boolean(environment) }
   }
 
-  private buildChatEntry(bot: BotInfo, chat: BotChat, now: number): BotEntryInternal {
+  private buildChatEntry(
+    bot: BotInfo,
+    chat: BotChat,
+    now: number,
+    environment?: string
+  ): BotEntryInternal {
     const title = clipText(chat.title || '未命名 Bot 会话', 200)
+    const serverName = bot.server?.name || bot.server?.on || environment || ''
+    const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : ''
+    const id = environment
+      ? `bot:chat:${environment}:${bot.name}:${chat.id}`
+      : `bot:chat:${bot.name}:${chat.id}`
     const baseView: IslandItemView = {
-      id: `bot:chat:${bot.name}:${chat.id}`,
+      id,
       kind: 'bot',
       source: 'bot_chat',
       state: 'working',
       unread: false,
       title,
-      subtitle: `Bot 会话 · ${bot.name}`,
+      subtitle: `${remotePrefix}Bot 会话 · ${bot.name}`,
       agent: bot.agent || undefined,
       startedAt: chat.lastActivityAt ?? now,
       updatedAt: chat.lastActivityAt ?? now,
       elapsedMs: 0,
-      target: { type: 'bot_chat', bot: bot.name, chatId: chat.id },
-      botName: bot.name
+      target: {
+        type: 'bot_chat',
+        bot: bot.name,
+        chatId: chat.id,
+        ...(environment ? { environment } : {})
+      },
+      botName: bot.name,
+      ...(environment ? { hostLabel: clipText(serverName, 120) } : {})
     }
     const view = applyBotAvatarFields(baseView, this.avatarFor(bot))
-    return { item: view, fingerprint: `working|${chat.lastActivityAt ?? 0}` }
+    return {
+      item: view,
+      fingerprint: `working|${chat.lastActivityAt ?? 0}`,
+      remote: Boolean(environment)
+    }
   }
 
   private avatarFor(bot: BotInfo): BotAvatarRecord | undefined {
+    // Remote bots never read the local `~/.orca/bots` folder; they fall back
+    // directly to their original Coding Agent brand icon in the worker.
+    if (bot.remote) return undefined
     if (!this.avatarSnapshot) return undefined
     return this.avatarSnapshot.byId.get(bot.id) ?? this.avatarSnapshot.byName.get(bot.name)
   }
@@ -543,6 +764,7 @@ export class BotTracker {
       enabled: this.enabled,
       ok: this.lastError === null,
       bots: this.lastBotCount,
+      remoteBots: this.lastRemoteBotCount,
       needsYou: this.entries.filter(({ item }) => item.state === 'blocked' || item.state === 'waiting').length,
       items: this.entries.length,
       lastPolledAt: this.lastPolledAt,
@@ -565,9 +787,55 @@ function entriesSignature(entries: readonly BotEntryInternal[]): string {
   return entries
     .map(
       ({ item }) =>
-        `${item.id}|${item.state}|${item.title}|${item.question ?? ''}|${item.updatedAt}|${item.target?.type ?? ''}|${item.target && 'chatId' in item.target ? item.target.chatId : ''}|${item.avatarKey ?? ''}|${item.avatarBg ?? ''}|${item.avatarEmoji ?? ''}`
+        `${item.id}|${item.state}|${item.title}|${item.question ?? ''}|${item.updatedAt}|${item.target?.type ?? ''}|${item.target && 'chatId' in item.target ? item.target.chatId : ''}|${item.target && 'environment' in item.target ? item.target.environment ?? '' : ''}|${item.hostLabel ?? ''}|${item.avatarKey ?? ''}|${item.avatarBg ?? ''}|${item.avatarEmoji ?? ''}`
     )
     .join('\n')
+}
+
+function createConcurrencyGate(limit: number): () => Promise<() => void> {
+  const max = Math.max(1, Math.trunc(limit))
+  let active = 0
+  const queue: Array<() => void> = []
+  return () =>
+    new Promise<() => void>((resolve) => {
+      const start = (): void => {
+        active += 1
+        let released = false
+        resolve(() => {
+          if (released) return
+          released = true
+          active -= 1
+          const next = queue.shift()
+          if (next) next()
+        })
+      }
+      if (active < max) start()
+      else queue.push(start)
+    })
+}
+
+async function runTaskPool<T>(
+  tasks: ReadonlyArray<() => Promise<T>>,
+  concurrency: number,
+  gate: () => Promise<() => void>
+): Promise<T[]> {
+  const results: T[] = new Array(tasks.length)
+  const limit = Math.max(1, Math.min(Math.trunc(concurrency), tasks.length || 1))
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    for (;;) {
+      const index = next++
+      if (index >= tasks.length) return
+      const release = await gate()
+      try {
+        results[index] = await tasks[index]()
+      } finally {
+        release()
+      }
+    }
+  })
+  await Promise.all(workers)
+  return results
 }
 
 function describeError(error: unknown): string {

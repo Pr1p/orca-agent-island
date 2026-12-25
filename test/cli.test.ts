@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_ENVIRONMENT_SELECTOR_LENGTH,
   OrcaCli,
   OrcaCliError,
   buildCmdCommandLine,
   createOrcaCli,
   isNeedsYou,
+  isValidEnvironmentSelector,
   normalizeItemStatus,
   quoteCmdArgument,
   resolveOrcaCommand,
@@ -248,7 +250,14 @@ describe('OrcaCli parsing', () => {
     const bots = await makeCli(exec).listBots()
     expect(bots).toEqual([
       { id: 'b1', name: 'reviewer', agent: 'claude', paused: false, remote: false },
-      { id: 'b4', name: 'remote-bot', agent: 'claude', paused: false, remote: true },
+      {
+        id: 'b4',
+        name: 'remote-bot',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'prod', on: 'https://orca.example.com' }
+      },
       { id: 'b5', name: 'null-server', agent: 'codex', paused: false, remote: false },
       { id: 'b2', name: 'paused-bot', agent: 'codex', paused: true, remote: false },
       { id: 'b3', name: 'spaced', agent: '', paused: false, remote: false }
@@ -489,5 +498,267 @@ describe('OrcaCli parsing', () => {
       exec: async () => ({ stdout: '{"ok":true,"result":{"bots":[]}}', stderr: '', code: 0 })
     })
     expect(cli.command).toEqual({ command: '/opt/orca/bin/orca', kind: 'exe' })
+  })
+})
+
+
+describe('remote server CLI wrappers and --environment validation', () => {
+  it('accepts strict selectors and rejects injection-prone values', () => {
+    for (const good of ['remote-a', '192.0.2.1', 'server:6768', 'office_workstation-2', 'a'.repeat(MAX_ENVIRONMENT_SELECTOR_LENGTH)]) {
+      expect(isValidEnvironmentSelector(good), good).toBe(true)
+    }
+    const bad: unknown[] = [
+      undefined,
+      null,
+      42,
+      '',
+      '-' + 'remote',
+      'remote-a ',
+      ' remote-a',
+      'remote a',
+      'remote\ta',
+      'remote\na',
+      'remote\u0000a',
+      'remote\u001fa',
+      'remote\u007fa',
+      'remote\u2028a',
+      'remote/path',
+      'remote\\path',
+      'a/b',
+      'a\\b',
+      'a'.repeat(MAX_ENVIRONMENT_SELECTOR_LENGTH + 1)
+    ]
+    for (const value of bad) {
+      expect(isValidEnvironmentSelector(value), JSON.stringify(value)).toBe(false)
+    }
+  })
+
+  it('passes --environment to bot chats, item list and chats open in safe arg arrays', async () => {
+    const chatsEnv = fakeExec({
+      ok: true,
+      result: {
+        bot: { id: 'b1', name: 'OrcaBot' },
+        chats: [
+          {
+            id: 'chat-1',
+            title: 'Remote chat',
+            lastActivityAt: 1_700_000_000_000,
+            lastAsked: 'hi',
+            lastSaid: null,
+            home: false,
+            closed: false
+          }
+        ]
+      }
+    })
+    await makeCli(chatsEnv.exec).listChats('OrcaBot', { environment: 'remote-a' })
+    expect(chatsEnv.calls[0].args).toEqual([
+      'bot',
+      'chats',
+      '--environment',
+      'remote-a',
+      '--bot',
+      'OrcaBot',
+      '--json'
+    ])
+    expect(chatsEnv.calls[0].options.shell).toBe(false)
+
+    const itemsEnv = fakeExec({
+      ok: true,
+      result: {
+        items: [
+          {
+            uid: 'u1',
+            number: 3,
+            title: 'Remote item',
+            status: 'needs_you',
+            chat: { id: 'chat-3' },
+            updatedAt: 1_700_000_010_000
+          }
+        ]
+      }
+    })
+    await makeCli(itemsEnv.exec).listItems('OrcaBot', { environment: 'remote-a', limit: 10 })
+    expect(itemsEnv.calls[0].args).toEqual([
+      'bot',
+      'item',
+      'list',
+      '--environment',
+      'remote-a',
+      '--bot',
+      'OrcaBot',
+      '--limit',
+      '10',
+      '--json'
+    ])
+    expect(itemsEnv.calls[0].options.shell).toBe(false)
+
+    const openEnv = fakeExec({ ok: true, result: { opened: true } })
+    await makeCli(openEnv.exec).openBotChat('chat-1', 'OrcaBot', 'remote-a')
+    expect(openEnv.calls[0].args).toEqual([
+      'bot',
+      'chats',
+      'open',
+      'chat-1',
+      '--bot',
+      'OrcaBot',
+      '--environment',
+      'remote-a',
+      '--focus',
+      '--json'
+    ])
+    expect(openEnv.calls[0].options.shell).toBe(false)
+  })
+
+  it('rejects invalid environments before spawning the CLI', async () => {
+    const { exec, calls } = fakeExec({ ok: true, result: {} })
+    const cli = makeCli(exec)
+    for (const environment of ['', '-flag', 'a b', 'a/b', 'a\\b', 'a\n', 'a'.repeat(129)]) {
+      await expect(cli.listChats('bot', { environment })).rejects.toMatchObject({
+        code: 'invalid_environment'
+      })
+      await expect(cli.listItems('bot', { environment })).rejects.toMatchObject({
+        code: 'invalid_environment'
+      })
+      await expect(cli.openBotChat('chat-1', 'bot', environment)).rejects.toMatchObject({
+        code: 'invalid_environment'
+      })
+      await expect(cli.listWorktreePs(environment)).rejects.toMatchObject({
+        code: 'invalid_environment'
+      })
+    }
+    await expect(cli.listWorktreePs('')).rejects.toMatchObject({ code: 'invalid_environment' })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('lists paired environments from `orca environment list --json`', async () => {
+    const { exec, calls } = fakeExec({
+      ok: true,
+      result: {
+        environments: [
+          {
+            id: 'env-1',
+            name: 'remote-a',
+            hostPlatform: 'linux',
+            runtimeId: 'rt-1',
+            endpoints: [{ id: 'ws-1', kind: 'websocket', label: 'WebSocket', endpoint: 'ws://192.0.2.1:6768' }]
+          },
+          { id: 'env-2', name: '', hostPlatform: '' },
+          { id: '', name: '' },
+          'junk'
+        ]
+      }
+    })
+    const environments = await makeCli(exec).listEnvironments()
+    expect(calls[0].args).toEqual(['environment', 'list', '--json'])
+    expect(environments).toEqual([
+      {
+        id: 'env-1',
+        name: 'remote-a',
+        hostPlatform: 'linux',
+        runtimeId: 'rt-1',
+        endpoints: [{ id: 'ws-1', kind: 'websocket', label: 'WebSocket', endpoint: 'ws://192.0.2.1:6768' }]
+      },
+      { id: 'env-2', name: 'env-2', hostPlatform: '', runtimeId: '', endpoints: [] }
+    ])
+  })
+
+  it('lists remote worktrees and agents from `orca worktree ps --environment <selector> --json`', async () => {
+    const { exec, calls } = fakeExec({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            worktreeId: 'wt-1',
+            displayName: 'feature/login',
+            repo: 'app',
+            path: '/srv/app/login',
+            branch: 'feature/login',
+            status: 'active',
+            workspaceStatus: 'in-progress',
+            sidebarStatus: 'active',
+            unread: true,
+            lastActivityAt: 1_700_000_000_000,
+            liveTerminalCount: 2,
+            environment: { id: 'env-1', name: 'remote-a' },
+            agents: [
+              {
+                paneKey: 'pane-1',
+                address: 'term_1',
+                state: 'working',
+                agentType: 'claude',
+                displayName: null,
+                conversationName: 'Login task',
+                taskTitle: '实现登录页',
+                orcaSessionId: 'session-1',
+                prompt: 'a very long prompt that should not be kept'
+              },
+              { paneKey: '', address: '' }
+            ]
+          },
+          { displayName: 'no id' },
+          'junk'
+        ]
+      }
+    })
+    const worktrees = await makeCli(exec).listWorktreePs('remote-a')
+    expect(calls[0].args).toEqual(['worktree', 'ps', '--environment', 'remote-a', '--json'])
+    expect(calls[0].options.shell).toBe(false)
+    expect(worktrees).toHaveLength(1)
+    expect(worktrees[0]).toMatchObject({
+      worktreeId: 'wt-1',
+      displayName: 'feature/login',
+      repo: 'app',
+      path: '/srv/app/login',
+      branch: 'feature/login',
+      status: 'active',
+      sidebarStatus: 'active',
+      unread: true,
+      lastActivityAt: 1_700_000_000_000,
+      liveTerminalCount: 2,
+      environment: { id: 'env-1', name: 'remote-a' }
+    })
+    expect(worktrees[0].agents).toEqual([
+      {
+        paneKey: 'pane-1',
+        address: 'term_1',
+        state: 'working',
+        agentType: 'claude',
+        displayName: null,
+        conversationName: 'Login task',
+        taskTitle: '实现登录页',
+        orcaSessionId: 'session-1'
+      }
+    ])
+  })
+
+  it('reports malformed environment/worktree payloads as cli_bad_output', async () => {
+    await expect(makeCli(fakeExec({ ok: true, result: {} }).exec).listEnvironments()).rejects.toMatchObject({
+      code: 'cli_bad_output'
+    })
+    await expect(makeCli(fakeExec({ ok: true, result: { environments: 'nope' } }).exec).listEnvironments()).rejects.toMatchObject({
+      code: 'cli_bad_output'
+    })
+    await expect(makeCli(fakeExec({ ok: true, result: {} }).exec).listWorktreePs('remote-a')).rejects.toMatchObject({
+      code: 'cli_bad_output'
+    })
+  })
+
+  it('quotes the environment selector through cmd.exe for a Windows .cmd shim', async () => {
+    const { exec, calls } = fakeExec({ ok: true, result: { worktrees: [] } })
+    const cli = new OrcaCli({
+      command: { command: 'C:\\Apps\\orca.cmd', kind: 'cmd' },
+      platform: 'win32',
+      env: WIN_ENV,
+      exec
+    })
+    await cli.listWorktreePs('remote%a')
+    expect(calls[0].file).toBe(WIN_ENV.ComSpec)
+    expect(calls[0].options.shell).toBe(false)
+    expect(calls[0].options.windowsVerbatimArguments).toBe(true)
+    expect(calls[0].args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
+    const line = calls[0].args[3]
+    expect(line).toContain('worktree ps --environment remote^%a --json')
+    expect(line.startsWith('"') && line.endsWith('"')).toBe(true)
   })
 })
