@@ -13,6 +13,16 @@ export type VisibilityMode = 'when-minimized' | 'when-unfocused' | 'always'
 /** Color scheme shared by the Orca panel and the floating-island helper. */
 export type ThemeMode = 'light' | 'dark'
 
+/** UI language shared by the panel, status bar, notifications and helper. */
+export type UiLanguage = 'en' | 'zh-CN' | 'ko' | 'ja'
+
+export const UI_LANGUAGES: readonly UiLanguage[] = ['en', 'zh-CN', 'ko', 'ja']
+export const DEFAULT_UI_LANGUAGE: UiLanguage = 'zh-CN'
+
+export function isUiLanguage(value: unknown): value is UiLanguage {
+  return typeof value === 'string' && (UI_LANGUAGES as readonly string[]).includes(value)
+}
+
 /** Release platforms the helper is built for (Phase 2/3). */
 export type HelperPlatform = 'win32-x64' | 'darwin-arm64' | 'darwin-x64'
 
@@ -90,6 +100,8 @@ export interface IslandSettings {
   helperBinaryPath: string
   /** Floating-island display scale, 0.6..1.3 (default 0.8). */
   islandScale: number
+  /** Panel, status bar, notification and helper UI language (default zh-CN). */
+  language: UiLanguage
 }
 
 export type HelperPhase =

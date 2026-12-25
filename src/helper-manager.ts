@@ -59,12 +59,14 @@ import {
 import {
   isAvatarDataUri,
   isAvatarKey,
+  isUiLanguage,
   type DockEdge,
   type HelperErrorInfo,
   type HelperPhase,
   type HelperPlatform,
   type HelperStatusView,
   type IslandPosition,
+  type UiLanguage,
   type VisibilityMode
 } from './types'
 
@@ -142,6 +144,8 @@ export interface HelperConfigInput {
   monitorBot: boolean
   position?: IslandPosition | null
   scale?: number
+  /** Optional UI language; defaults to zh-CN when omitted. */
+  language?: UiLanguage
 }
 
 export interface HelperManagerOptions {
@@ -1479,7 +1483,8 @@ export class HelperManager {
       visibility: input.visibility,
       dockEdge: input.dockEdge,
       monitorBot: input.monitorBot,
-      locale: 'zh-CN'
+      locale: 'zh-CN',
+      language: isUiLanguage(input.language) ? input.language : 'zh-CN'
     }
     if (input.position !== undefined) next.position = input.position
     if (input.scale !== undefined) next.scale = input.scale
@@ -1593,6 +1598,7 @@ function configsEqual(a: ConfigMessage, b: ConfigMessage): boolean {
     a.dockEdge === b.dockEdge &&
     a.monitorBot === b.monitorBot &&
     (a.locale ?? 'zh-CN') === (b.locale ?? 'zh-CN') &&
+    (a.language ?? 'zh-CN') === (b.language ?? 'zh-CN') &&
     samePosition(a.position, b.position) &&
     a.scale === b.scale
   )

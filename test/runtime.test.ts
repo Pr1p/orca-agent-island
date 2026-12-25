@@ -327,7 +327,8 @@ describe('activation — snapshot and degraded mode', () => {
       enableBotMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '',
-      islandScale: 0.8
+      islandScale: 0.8,
+      language: 'zh-CN'
     })
   })
 
@@ -726,7 +727,8 @@ describe('panel requests', () => {
       enableBotMonitor: false,
       enableNotifications: false,
       helperBinaryPath: '',
-      islandScale: 0.8
+      islandScale: 0.8,
+      language: 'zh-CN'
     })
     expect(mock.settingsStore).toMatchObject({
       visibility: 'always',
@@ -2856,5 +2858,120 @@ describe('panel push dedupe and stable state signature', () => {
     // A repeat push with no further change stays deduplicated.
     await runtime.flushState()
     expect(panelPosts(mock)).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// UI language (Issue #14)
+// ---------------------------------------------------------------------------
+
+describe('UI language setting and end-to-end localization', () => {
+  it('persists language updates, localizes status bar text and desktop notifications', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const runtime = await boot(mock, createFakeCli())
+
+    // Invalid values are refused in the current language and never persisted.
+    const bad = (await mock.request('island.settings.update', { language: 'fr' })) as IslandActionResult
+    expect(bad.ok).toBe(false)
+    expect(bad.error).toContain('界面语言')
+    expect(runtime.getState().settings.language).toBe('zh-CN')
+
+    const toEn = (await mock.request('island.settings.update', { language: 'en' })) as IslandActionResult
+    expect(toEn.ok).toBe(true)
+    expect(toEn.state.settings.language).toBe('en')
+    expect(mock.settingsStore.language).toBe('en')
+    expect(runtime.getState().settings.language).toBe('en')
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
+        (call) => call.text === 'Island · 1 working'
+      )
+    )
+
+    // Validation errors now use English too.
+    const badEn = (await mock.request('island.settings.update', { language: 'fr' })) as IslandActionResult
+    expect(badEn.ok).toBe(false)
+    expect(badEn.error).toBe('Language must be en, zh-CN, ko or ja.')
+
+    await mock.emit('agent.status.changed', agentEvent({ state: 'blocked', receivedAt: clock.t + 1000 }))
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    expect(mock.host.callsOf('notifications.show')[0]).toEqual({
+      title: 'Agent needs confirmation: 实现登录页',
+      body: 'alpha'
+    })
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
+        (call) => call.text === 'Island · 1 blocked' && call.tone === 'warning'
+      )
+    )
+
+    clock.t += 10_000
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t }))
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 2)
+    expect(mock.host.callsOf('notifications.show')[1]).toEqual({
+      title: 'Agent finished: 实现登录页',
+      body: 'alpha'
+    })
+
+    for (const language of ['ko', 'ja'] as const) {
+      const result = (await mock.request('island.settings.update', { language })) as IslandActionResult
+      expect(result.ok, language).toBe(true)
+      expect(result.state.settings.language).toBe(language)
+    }
+    const toZh = (await mock.request('island.settings.update', { language: 'zh-CN' })) as IslandActionResult
+    expect(toZh.ok).toBe(true)
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
+        (call) => call.text === 'Island · 1 完工'
+      )
+    )
+  })
+
+  it('forwards language changes to the helper config with monotonic revisions', async () => {
+    const file = path.join(tempRoot, 'i18n-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    const mock = createMockOrca({ settings: { helperBinaryPath: file } })
+    addSnapshotHost(mock)
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+
+    await mock.request('island.settings.update', { language: 'en' })
+    const started = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(started.ok).toBe(true)
+    const child = spawn.records[0].child
+    const configs = (): Array<Record<string, unknown>> =>
+      child.stdinChunks
+        .join('')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((msg) => msg.type === 'config')
+    await waitFor(() => configs().length >= 1)
+    expect(configs()[0]).toMatchObject({ language: 'en', locale: 'zh-CN' })
+    expect(decodeWorkerLine(JSON.stringify(configs()[0])).ok).toBe(true)
+
+    await mock.request('island.settings.update', { language: 'ja' })
+    await waitFor(() => configs().some((msg) => msg.language === 'ja'))
+    const ja = configs().find((msg) => msg.language === 'ja')!
+    const en = configs().find((msg) => msg.language === 'en')!
+    expect(Number(ja.revision)).toBeGreaterThan(Number(en.revision))
+    expect(decodeWorkerLine(JSON.stringify(ja)).ok).toBe(true)
+
+    // A settings change coming from the host settings page also reaches the helper.
+    mock.settingsStore.language = 'ko'
+    await mock.triggerSettingsChange('language')
+    await waitFor(() => configs().some((msg) => msg.language === 'ko'))
+    expect(runtime.getState().settings.language).toBe('ko')
   })
 })

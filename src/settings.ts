@@ -4,15 +4,21 @@
 
 import {
   DEFAULT_ISLAND_SCALE,
+  DEFAULT_UI_LANGUAGE,
   DOCK_EDGES,
   MAX_HELPER_PATH_LENGTH,
   MAX_ISLAND_SCALE,
   MIN_ISLAND_SCALE,
   VISIBILITY_MODES,
+  isUiLanguage,
   type DockEdge,
   type IslandSettings,
+  type UiLanguage,
   type VisibilityMode
 } from './types'
+import { t } from './i18n'
+
+export { isUiLanguage }
 
 export const SETTING_KEYS = [
   'visibility',
@@ -20,7 +26,8 @@ export const SETTING_KEYS = [
   'enableBotMonitor',
   'enableNotifications',
   'helperBinaryPath',
-  'islandScale'
+  'islandScale',
+  'language'
 ] as const
 
 export type SettingKey = (typeof SETTING_KEYS)[number]
@@ -31,7 +38,8 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   enableBotMonitor: true,
   enableNotifications: true,
   helperBinaryPath: '',
-  islandScale: DEFAULT_ISLAND_SCALE
+  islandScale: DEFAULT_ISLAND_SCALE,
+  language: DEFAULT_UI_LANGUAGE
 }
 
 export function isVisibilityMode(value: unknown): value is VisibilityMode {
@@ -90,7 +98,8 @@ export function parseSettings(raw: unknown): IslandSettings {
     helperBinaryPath: normalizeHelperPath(record.helperBinaryPath),
     islandScale: isIslandScale(record.islandScale)
       ? roundIslandScale(record.islandScale)
-      : DEFAULT_SETTINGS.islandScale
+      : DEFAULT_SETTINGS.islandScale,
+    language: isUiLanguage(record.language) ? record.language : DEFAULT_SETTINGS.language
   }
 }
 
@@ -99,31 +108,35 @@ export type SettingsPatchResult =
   | { ok: false; error: string }
 
 /** Validates a patch coming from the panel. Unknown keys are refused so a
- *  typo cannot silently do nothing; at least one known key must be present. */
-export function validateSettingsPatch(input: unknown): SettingsPatchResult {
+ *  typo cannot silently do nothing; at least one known key must be present.
+ *  Error messages use the current UI language (default zh-CN). */
+export function validateSettingsPatch(
+  input: unknown,
+  language: UiLanguage = 'zh-CN'
+): SettingsPatchResult {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    return { ok: false, error: '设置参数格式无效。' }
+    return { ok: false, error: t(language, 'settingsError.invalid') }
   }
   const record = input as Record<string, unknown>
   const patch: Partial<IslandSettings> = {}
   let count = 0
   for (const key of Object.keys(record)) {
     if (!(SETTING_KEYS as readonly string[]).includes(key)) {
-      return { ok: false, error: `未知的设置项：${key}` }
+      return { ok: false, error: t(language, 'settingsError.unknown', { key }) }
     }
     const value = record[key]
     if (value === undefined) continue
     switch (key as SettingKey) {
       case 'visibility':
         if (!isVisibilityMode(value)) {
-          return { ok: false, error: '显示时机只能是 when-minimized、when-unfocused 或 always。' }
+          return { ok: false, error: t(language, 'settingsError.visibility') }
         }
         patch.visibility = value
         count++
         break
       case 'dockEdge':
         if (!isDockEdge(value)) {
-          return { ok: false, error: '停靠边缘只能是 left、right、top 或 bottom。' }
+          return { ok: false, error: t(language, 'settingsError.dockEdge') }
         }
         patch.dockEdge = value
         count++
@@ -131,7 +144,7 @@ export function validateSettingsPatch(input: unknown): SettingsPatchResult {
       case 'enableBotMonitor':
       case 'enableNotifications':
         if (typeof value !== 'boolean') {
-          return { ok: false, error: `${key} 必须是布尔值。` }
+          return { ok: false, error: t(language, 'settingsError.boolean', { key }) }
         }
         if (key === 'enableBotMonitor') patch.enableBotMonitor = value
         else patch.enableNotifications = value
@@ -139,10 +152,10 @@ export function validateSettingsPatch(input: unknown): SettingsPatchResult {
         break
       case 'helperBinaryPath': {
         if (typeof value !== 'string') {
-          return { ok: false, error: 'helperBinaryPath 必须是字符串。' }
+          return { ok: false, error: t(language, 'settingsError.pathString') }
         }
         if (value.length > MAX_HELPER_PATH_LENGTH * 2) {
-          return { ok: false, error: 'Helper 路径过长。' }
+          return { ok: false, error: t(language, 'settingsError.pathTooLong') }
         }
         patch.helperBinaryPath = normalizeHelperPath(value)
         count++
@@ -150,14 +163,21 @@ export function validateSettingsPatch(input: unknown): SettingsPatchResult {
       }
       case 'islandScale':
         if (!isIslandScale(value)) {
-          return { ok: false, error: '悬浮岛大小必须在 0.6 到 1.3 之间。' }
+          return { ok: false, error: t(language, 'settingsError.scale') }
         }
         patch.islandScale = roundIslandScale(value)
         count++
         break
+      case 'language':
+        if (!isUiLanguage(value)) {
+          return { ok: false, error: t(language, 'settingsError.language') }
+        }
+        patch.language = value
+        count++
+        break
     }
   }
-  if (count === 0) return { ok: false, error: '没有需要更新的设置项。' }
+  if (count === 0) return { ok: false, error: t(language, 'settingsError.empty') }
   return { ok: true, patch }
 }
 
@@ -177,7 +197,11 @@ export function applySettingsPatch(
     islandScale:
       patch.islandScale !== undefined && isIslandScale(patch.islandScale)
         ? roundIslandScale(patch.islandScale)
-        : current.islandScale
+        : current.islandScale,
+    language:
+      patch.language !== undefined && isUiLanguage(patch.language)
+        ? patch.language
+        : current.language
   }
 }
 
@@ -188,6 +212,7 @@ export function settingsEqual(a: IslandSettings, b: IslandSettings): boolean {
     a.enableBotMonitor === b.enableBotMonitor &&
     a.enableNotifications === b.enableNotifications &&
     a.helperBinaryPath === b.helperBinaryPath &&
-    a.islandScale === b.islandScale
+    a.islandScale === b.islandScale &&
+    a.language === b.language
   )
 }

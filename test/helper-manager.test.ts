@@ -1356,3 +1356,33 @@ describe('HelperManager avatar and free-position protocol state', () => {
     await manager.dispose()
   })
 })
+
+describe('config language forwarding', () => {
+  it('defaults missing language to zh-CN and emits language changes with new revisions', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    await manager.start()
+    const child = spawn.records[0].child
+    const parseLines = (): Array<Record<string, unknown>> =>
+      child.stdinChunks
+        .join('')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+    const base = { visible: true, visibility: 'always' as const, dockEdge: 'right' as const, monitorBot: true }
+    manager.setConfig(base)
+    manager.setConfig({ ...base, language: 'en' })
+    manager.setConfig({ ...base, language: 'en' })
+    manager.setConfig({ ...base, language: 'ja' })
+    const configs = parseLines().filter((msg) => msg.type === 'config')
+    expect(configs).toHaveLength(3)
+    expect(configs[0]).toMatchObject({ revision: 1, language: 'zh-CN', locale: 'zh-CN' })
+    expect(configs[1]).toMatchObject({ revision: 2, language: 'en' })
+    expect(configs[2]).toMatchObject({ revision: 3, language: 'ja' })
+    for (const msg of configs) {
+      expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
+    }
+    await manager.dispose()
+  })
+})

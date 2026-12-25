@@ -1188,3 +1188,136 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
     expect(app.sent).toEqual([])
   })
 })
+
+describe('helper app.js embedded 4-language UI dictionary', () => {
+  function snapshotWith(items: Record<string, unknown>[], counts: Record<string, number> = {}) {
+    return {
+      type: 'snapshot',
+      seq: 1,
+      generatedAt: 1_700_000_000_000,
+      counts: {
+        working: 0,
+        blocked: 0,
+        waiting: 0,
+        done: 0,
+        failed: 0,
+        unreadDone: 0,
+        needsYou: 0,
+        total: items.length,
+        ...counts
+      },
+      items
+    }
+  }
+
+  const expectations = {
+    en: {
+      summary: 'Active 2 · Needs you 1 · Unread done 1',
+      clearAll: 'Clear all',
+      empty: 'No tasks in progress',
+      botOff: 'Bot monitoring is off (informational only; Agent tasks are unaffected)',
+      toast: 'Done',
+      dismiss: 'Dismiss this notification',
+      messages: '3 messages',
+      overflow: '2 more; click to expand all details'
+    },
+    'zh-CN': {
+      summary: '进行中 2 · 需要你 1 · 未读完成 1',
+      clearAll: '全部清除',
+      empty: '暂无进行中的任务',
+      botOff: 'Bot 监控已关闭（仅提示，不影响 Agent 任务）',
+      toast: '已完成',
+      dismiss: '清除此通知',
+      messages: '3 条消息',
+      overflow: '还有 2 项，点击展开全部详情'
+    },
+    ko: {
+      summary: '진행 중 2 · 확인 필요 1 · 미확인 완료 1',
+      clearAll: '모두 지우기',
+      empty: '진행 중인 작업이 없습니다',
+      botOff: 'Bot 모니터링이 꺼져 있습니다(안내만 표시되며 Agent 작업에는 영향 없음)',
+      toast: '완료됨',
+      dismiss: '이 알림 지우기',
+      messages: '메시지 3개',
+      overflow: '2개 더 있음. 클릭하여 전체 상세 보기'
+    },
+    ja: {
+      summary: '実行中 2 · 要確認 1 · 未読の完了 1',
+      clearAll: 'すべてクリア',
+      empty: '進行中のタスクはありません',
+      botOff: 'Bot 監視はオフです（表示のみで Agent タスクには影響しません）',
+      toast: '完了',
+      dismiss: 'この通知をクリア',
+      messages: '3 件のメッセージ',
+      overflow: 'あと 2 件。クリックして全詳細を展開'
+    }
+  } as const
+
+  for (const lang of ['en', 'zh-CN', 'ko', 'ja'] as const) {
+    it(`renders card title, summary, empty state, clear-all, bot-off hint, row tooltip and toast in ${lang}`, () => {
+      const expected = expectations[lang]
+      const app = bootApp()
+      const items = [
+        makeItem('working', { state: 'working', title: 'Working task' }),
+        makeItem('blocked', { state: 'blocked', title: 'Blocked task' }),
+        makeItem('done', { state: 'done', unread: true, title: 'Done task', messageCount: 3 })
+      ]
+      const payload = makePayload(app, {
+        language: lang,
+        expanded: true,
+        monitorBot: false,
+        snapshot: snapshotWith(items, { working: 1, blocked: 1, done: 1, unreadDone: 1, needsYou: 1 })
+      })
+      // Seed an earlier snapshot without the done item so the next push fires
+      // the completion toast.
+      app.applyState({
+        ...payload,
+        snapshot: snapshotWith([items[0]], { working: 1 })
+      })
+      app.clock.now += 2000
+      app.applyState(payload)
+
+      expect(app.card.querySelector('.card-summary')?.textContent).toBe(expected.summary)
+      expect(app.card.querySelector('.clear-all')?.textContent).toBe(expected.clearAll)
+      expect(app.card.querySelector('.card-foot')?.textContent).toBe(expected.botOff)
+      expect(app.toast.textContent).toBe(expected.toast)
+      expect(app.toast.hidden).toBe(false)
+
+      const rows = app.card.querySelectorAll('.row')
+      const doneRow = rows.find((row) => row.getAttribute('data-id') === 'done')!
+      expect(doneRow.querySelector('.row-dismiss')?.title).toBe(expected.dismiss)
+      expect(doneRow.querySelector('.row-dismiss')?.getAttribute('aria-label')).toBe(expected.dismiss)
+      expect(doneRow.querySelector('.row-meta')?.textContent).toContain(expected.messages)
+
+      // Empty state uses the same language.
+      app.applyState({ ...payload, snapshot: snapshotWith([]) })
+      expect(app.card.querySelector('.card-empty')?.textContent).toBe(expected.empty)
+
+      // Overflow tooltip is localized too (10 items -> 8 visible, 2 remaining).
+      const many = Array.from({ length: 10 }, (_, i) => makeItem(`m${i}`))
+      app.applyState({ ...payload, snapshot: snapshotWith(many, { working: 10 }) })
+      const overflow = app.capsule.querySelector('.overflow')!
+      expect(overflow.title).toBe(expected.overflow)
+      expect(overflow.getAttribute('aria-label')).toBe(expected.overflow)
+    })
+  }
+
+  it('falls back to zh-CN for unknown or missing language payloads', () => {
+    for (const language of ['fr', 'en-US', '', null, 42, undefined] as const) {
+      const app = bootApp()
+      const payload = makePayload(app, {
+        language,
+        expanded: true,
+        monitorBot: false,
+        snapshot: snapshotWith([makeItem('done', { state: 'done', unread: true })], {
+          done: 1,
+          unreadDone: 1
+        })
+      })
+      app.applyState(payload)
+      expect(app.card.querySelector('.card-summary')?.textContent).toBe('未读完成 1')
+      expect(app.card.querySelector('.clear-all')?.textContent).toBe('全部清除')
+      expect(app.card.querySelector('.card-foot')?.textContent).toContain('Bot 监控已关闭')
+    }
+  })
+})

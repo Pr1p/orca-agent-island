@@ -6,6 +6,7 @@ import {
   applySettingsPatch,
   isDockEdge,
   isIslandScale,
+  isUiLanguage,
   isVisibilityMode,
   normalizeHelperPath,
   parseSettings,
@@ -22,14 +23,15 @@ import {
 } from '../src/types'
 
 describe('settings defaults and parsing', () => {
-  it('exposes the six declared settings keys and expected defaults', () => {
+  it('exposes the seven declared settings keys and expected defaults', () => {
     expect([...SETTING_KEYS]).toEqual([
       'visibility',
       'dockEdge',
       'enableBotMonitor',
       'enableNotifications',
       'helperBinaryPath',
-      'islandScale'
+      'islandScale',
+      'language'
     ])
     expect(DEFAULT_SETTINGS).toEqual({
       visibility: 'when-minimized',
@@ -37,7 +39,8 @@ describe('settings defaults and parsing', () => {
       enableBotMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '',
-      islandScale: 0.8
+      islandScale: 0.8,
+      language: 'zh-CN'
     })
     expect(DEFAULT_ISLAND_SCALE).toBe(0.8)
     expect(MIN_ISLAND_SCALE).toBe(0.6)
@@ -47,10 +50,14 @@ describe('settings defaults and parsing', () => {
   it('validates enums', () => {
     for (const value of ['when-minimized', 'when-unfocused', 'always']) expect(isVisibilityMode(value)).toBe(true)
     for (const value of ['left', 'right', 'top', 'bottom']) expect(isDockEdge(value)).toBe(true)
+    for (const value of ['en', 'zh-CN', 'ko', 'ja']) expect(isUiLanguage(value)).toBe(true)
     expect(isVisibilityMode('never')).toBe(false)
     expect(isVisibilityMode(1)).toBe(false)
     expect(isDockEdge('diagonal')).toBe(false)
     expect(isDockEdge(null)).toBe(false)
+    for (const bad of ['fr', 'en-US', 'ZH-CN', '', 1, null, undefined]) {
+      expect(isUiLanguage(bad)).toBe(false)
+    }
   })
 
   it('normalizes helper paths (trim, strip control chars, cap length)', () => {
@@ -82,7 +89,8 @@ describe('settings defaults and parsing', () => {
       enableBotMonitor: false,
       enableNotifications: true,
       helperBinaryPath: '/opt/helper',
-      islandScale: 0.8
+      islandScale: 0.8,
+      language: 'zh-CN'
     })
     expect(parseSettings({ visibility: 'bogus', dockEdge: 'diagonal', enableBotMonitor: 1 }).visibility).toBe(
       'when-minimized'
@@ -92,6 +100,16 @@ describe('settings defaults and parsing', () => {
     for (const bad of [null, '0.8', Number.NaN, Number.POSITIVE_INFINITY, 0.59, 1.31, -1, 2]) {
       expect(parseSettings({ islandScale: bad }).islandScale).toBe(0.8)
     }
+  })
+
+  it('parses each supported language and falls back to zh-CN for invalid values', () => {
+    for (const language of ['en', 'zh-CN', 'ko', 'ja'] as const) {
+      expect(parseSettings({ language }).language).toBe(language)
+    }
+    for (const bad of ['fr', 'en-US', 'ZH-CN', '', 1, null, true, {}]) {
+      expect(parseSettings({ language: bad }).language, String(bad)).toBe('zh-CN')
+    }
+    expect(parseSettings({}).language).toBe('zh-CN')
   })
 })
 
@@ -114,6 +132,9 @@ describe('validateSettingsPatch', () => {
     expect(validateSettingsPatch({ islandScale: 0.6 })).toEqual({ ok: true, patch: { islandScale: 0.6 } })
     expect(validateSettingsPatch({ islandScale: 1.3 })).toEqual({ ok: true, patch: { islandScale: 1.3 } })
     expect(validateSettingsPatch({ islandScale: 1.137 })).toEqual({ ok: true, patch: { islandScale: 1.14 } })
+    for (const language of ['en', 'zh-CN', 'ko', 'ja'] as const) {
+      expect(validateSettingsPatch({ language })).toEqual({ ok: true, patch: { language } })
+    }
     expect(
       validateSettingsPatch({ visibility: 'when-unfocused', dockEdge: 'top', enableBotMonitor: true })
     ).toEqual({
@@ -152,6 +173,23 @@ describe('validateSettingsPatch', () => {
       expect(result.ok, String(badScale)).toBe(false)
       if (!result.ok) expect(result.error).toContain('0.6')
     }
+    for (const badLanguage of ['fr', 'en-US', 'ZH-CN', '', 1, null, true]) {
+      const result = validateSettingsPatch({ language: badLanguage })
+      expect(result.ok, String(badLanguage)).toBe(false)
+      if (!result.ok) expect(result.error).toContain('en')
+    }
+  })
+
+  it('localizes validation errors for the selected UI language', () => {
+    expect(validateSettingsPatch({ language: 'fr' }, 'en')).toEqual({
+      ok: false,
+      error: 'Language must be en, zh-CN, ko or ja.'
+    })
+    expect(validateSettingsPatch({ dockEdge: 'diagonal' }, 'ja').ok).toBe(false)
+    const ja = validateSettingsPatch({ dockEdge: 'diagonal' }, 'ja')
+    if (!ja.ok) expect(ja.error).toContain('left')
+    const ko = validateSettingsPatch({ language: 'fr' }, 'ko')
+    if (!ko.ok) expect(ko.error).toContain('인터페이스')
   })
 
   it('rounds and range-checks islandScale helpers', () => {
@@ -206,6 +244,9 @@ describe('applySettingsPatch and settingsEqual', () => {
     expect(settingsEqual(base, { ...base, enableNotifications: false })).toBe(false)
     expect(settingsEqual(base, { ...base, helperBinaryPath: '/a' })).toBe(false)
     expect(settingsEqual(base, { ...base, islandScale: 1.0 })).toBe(false)
+    expect(settingsEqual(base, { ...base, language: 'en' })).toBe(false)
+    expect(applySettingsPatch(base, { language: 'ko' }).language).toBe('ko')
+    expect(applySettingsPatch(base, { language: 'bogus' as never }).language).toBe('zh-CN')
     expect(applySettingsPatch(base, { islandScale: 1.137 }).islandScale).toBe(1.14)
     expect(roundIslandScale(1.14)).toBe(1.14)
     expect(isIslandScale(1.14)).toBe(true)
@@ -224,7 +265,7 @@ describe('bottom dock edge and manifest schema', () => {
 
   it('declares bottom in orca-plugin.json with aligned enum labels and default right', () => {
     const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')) as {
-      contributes: { settings: Array<Record<string, unknown>> }
+      contributes: { settings: Array<Record<string, unknown>>; capabilities?: Array<Record<string, unknown>> }
     }
     const dock = manifest.contributes.settings.find((setting) => setting.key === 'dockEdge')!
     expect(dock).toBeDefined()
@@ -232,5 +273,28 @@ describe('bottom dock edge and manifest schema', () => {
     expect(dock.enum).toEqual(['left', 'right', 'top', 'bottom'])
     expect(dock.enumLabels).toEqual(['左侧', '右侧', '顶部', '底部'])
     expect((dock.enum as string[]).length).toBe((dock.enumLabels as string[]).length)
+  })
+
+  it('declares the language setting with the four offline enum labels and no new capabilities', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')) as {
+      contributes: { settings: Array<Record<string, unknown>> }
+      capabilities?: Array<Record<string, unknown>>
+    }
+    const language = manifest.contributes.settings.find((setting) => setting.key === 'language')!
+    expect(language).toBeDefined()
+    expect(language.type).toBe('string')
+    expect(language.default).toBe('zh-CN')
+    expect(language.enum).toEqual(['en', 'zh-CN', 'ko', 'ja'])
+    expect(language.enumLabels).toEqual(['English', '简体中文', '한국어', '日本語'])
+    expect((language.enum as string[]).length).toBe((language.enumLabels as string[]).length)
+    expect((manifest.capabilities ?? []).map((cap) => cap.kind)).toEqual([
+      'agent:read',
+      'workspace:read',
+      'workspace:write',
+      'history:read',
+      'notifications:show',
+      'settings:own',
+      'storage:own'
+    ])
   })
 })

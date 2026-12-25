@@ -7,20 +7,23 @@ import '../panel-contract'
 import type { IslandDismissInput } from '../panel-contract'
 import {
   DEFAULT_ISLAND_SCALE,
+  isUiLanguage,
   type HelperStatusView,
   type IslandActionResult,
   type IslandItemView,
   type IslandSettings,
   type IslandStateView,
-  type JumpResponse
+  type JumpResponse,
+  type UiLanguage
 } from '../types'
+import { languageLabel, normalizeLanguage, t } from '../i18n'
 import {
-  DOCK_LABELS,
-  VISIBILITY_LABELS,
   currentElapsed,
+  dockLabel,
   formatElapsed,
   formatRelativeTime,
-  parseScaleInputValue
+  parseScaleInputValue,
+  visibilityLabel
 } from './format'
 import {
   PANEL_SLOT_IDS,
@@ -63,6 +66,31 @@ let scaleRequestSeq = 0
 let skeletonMounted = false
 const sectionSignatures: Partial<Record<PanelSlotId, string>> = {}
 let keyedItemSnapshots: KeyedItemRowSnapshot[] = []
+let itemsLanguage: UiLanguage | null = null
+const LANGUAGE_CACHE_KEY = 'agentIslandPanelLanguage'
+
+function readCachedLanguage(): UiLanguage {
+  try {
+    const value = globalThis.localStorage?.getItem(LANGUAGE_CACHE_KEY)
+    if (isUiLanguage(value)) return value
+  } catch {
+    // Sandboxed frames without storage keep the default language.
+  }
+  return 'zh-CN'
+}
+
+function writeCachedLanguage(language: UiLanguage): void {
+  try {
+    globalThis.localStorage?.setItem(LANGUAGE_CACHE_KEY, language)
+  } catch {
+    // Best-effort only; the worker remains the source of truth.
+  }
+}
+
+/** Current UI language, falling back to zh-CN before the first state arrives. */
+function uiLanguage(): UiLanguage {
+  return normalizeLanguage(current?.settings.language ?? readCachedLanguage())
+}
 
 // ---------------------------------------------------------------------------
 // Icons (inline SVG, no external resources)
@@ -85,7 +113,7 @@ function describeError(error: unknown): string {
     if (code) return code
   }
   if (error instanceof Error && error.message) return error.message
-  return String(error ?? '未知错误')
+  return String(error ?? t(uiLanguage(), 'panel.unknownError'))
 }
 
 function adoptState(value: unknown): value is IslandStateView {
@@ -95,6 +123,7 @@ function adoptState(value: unknown): value is IslandStateView {
   }
   if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false
   current = value as unknown as IslandStateView
+  if (isUiLanguage(current.settings.language)) writeCachedLanguage(current.settings.language)
   loading = false
   connectError = null
   return true
@@ -187,6 +216,7 @@ function restoreFocus(
 function resetPanelSkeleton(): void {
   skeletonMounted = false
   keyedItemSnapshots = []
+  itemsLanguage = null
   for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot]
 }
 
@@ -225,6 +255,15 @@ function syncItemsSlot(
   state: IslandStateView,
   html: string
 ): void {
+  const language = normalizeLanguage(state.settings.language)
+  if (itemsLanguage !== language) {
+    // A language switch changes every group heading, badge and empty-state
+    // text; rebuild the card once rather than patching each label in place.
+    container.innerHTML = html
+    keyedItemSnapshots = keyedItemRowSnapshots(state)
+    itemsLanguage = language
+    return
+  }
   const card = container.querySelector<HTMLElement>('#items-card')
   if (!card) {
     container.innerHTML = html
@@ -355,7 +394,7 @@ function render(): void {
   if (!root) return
   if (!frame) {
     resetPanelSkeleton()
-    root.innerHTML = renderFatalNoOrca()
+    root.innerHTML = renderFatalNoOrca(uiLanguage())
     return
   }
   const active = document.activeElement as HTMLElement | null
@@ -366,7 +405,7 @@ function render(): void {
       : null
   if (!current) {
     resetPanelSkeleton()
-    root.innerHTML = renderLoading(loading, connectError)
+    root.innerHTML = renderLoading(loading, connectError, uiLanguage())
     restoreFocus(activeId, selection)
     return
   }
@@ -414,7 +453,7 @@ async function connect(): Promise<void> {
   render()
   try {
     const state = await frame.plugin.request('island.getState')
-    if (!adoptState(state)) connectError = 'worker 返回的状态格式无效。'
+    if (!adoptState(state)) connectError = t(uiLanguage(), 'panel.invalidState')
   } catch (error) {
     connectError = describeError(error)
   }
@@ -429,7 +468,7 @@ async function runAction(key: string, fn: () => Promise<void>): Promise<void> {
   try {
     await fn()
   } catch (error) {
-    showNotice('danger', `请求失败：${describeError(error)}`)
+    showNotice('danger', t(uiLanguage(), 'panel.requestFailed', { detail: describeError(error) }))
   } finally {
     pending.delete(key)
     render()
@@ -445,10 +484,11 @@ function handleActionResult(result: IslandActionResult, okText: string, failText
 async function setIslandVisible(visible: boolean): Promise<void> {
   await runAction('toggle', async () => {
     const result = await frame!.plugin.request('island.toggle', { visible })
+    const language = uiLanguage()
     handleActionResult(
       result,
-      visible ? '悬浮岛已开启。' : '悬浮岛已关闭（状态栏与控制台仍可用）。',
-      '切换悬浮岛失败。'
+      t(language, visible ? 'panel.islandOn' : 'panel.islandOff'),
+      t(language, 'panel.toggleIslandFailed')
     )
   })
 }
@@ -460,6 +500,7 @@ type SettingsPatch = {
   enableNotifications?: boolean
   helperBinaryPath?: string
   islandScale?: number
+  language?: UiLanguage
 }
 
 async function updateSettings(
@@ -469,7 +510,7 @@ async function updateSettings(
 ): Promise<void> {
   await runAction(key, async () => {
     const result = await frame!.plugin.request('island.settings.update', patch)
-    handleActionResult(result, okText, '保存设置失败。')
+    handleActionResult(result, okText, t(uiLanguage(), 'panel.saveSettingsFailed'))
   })
 }
 
@@ -491,6 +532,13 @@ function setScaleOptimistic(scale: number): void {
   current = { ...current, settings: { ...current.settings, islandScale: scale } }
 }
 
+function setLanguageOptimistic(language: UiLanguage): void {
+  if (current) {
+    current = { ...current, settings: { ...current.settings, language } }
+  }
+  writeCachedLanguage(language)
+}
+
 function scheduleScaleLiveUpdate(scale: number): void {
   scaleLiveValue = scale
   if (scaleLiveTimer !== null) return
@@ -510,7 +558,7 @@ async function sendScaleLive(scale: number): Promise<void> {
     if (seq !== scaleRequestSeq) return
     adoptActionResult(result)
     if (!result.ok) {
-      showNotice('danger', result.error || '调整悬浮岛大小失败。')
+      showNotice('danger', result.error || t(uiLanguage(), 'panel.scaleFailed'))
       return
     }
     if (sliderDragging) {
@@ -521,7 +569,9 @@ async function sendScaleLive(scale: number): Promise<void> {
     }
     render()
   } catch (error) {
-    if (seq === scaleRequestSeq) showNotice('danger', `请求失败：${describeError(error)}`)
+    if (seq === scaleRequestSeq) {
+      showNotice('danger', t(uiLanguage(), 'panel.requestFailed', { detail: describeError(error) }))
+    }
   }
 }
 
@@ -541,15 +591,20 @@ function commitScale(scale: number, resetNotice = false): void {
       adoptActionResult(result)
       if (result.ok) {
         if (resetNotice) {
-          showNotice('success', `悬浮岛大小已重置为 ${Math.round(scale * 100)}%。`)
+          showNotice(
+            'success',
+            t(uiLanguage(), 'panel.scaleReset', { percent: Math.round(scale * 100) })
+          )
         } else {
           render()
         }
       } else {
-        showNotice('danger', result.error || '保存悬浮岛大小失败。')
+        showNotice('danger', result.error || t(uiLanguage(), 'panel.scaleSaveFailed'))
       }
     } catch (error) {
-      if (seq === scaleRequestSeq) showNotice('danger', `请求失败：${describeError(error)}`)
+      if (seq === scaleRequestSeq) {
+        showNotice('danger', t(uiLanguage(), 'panel.requestFailed', { detail: describeError(error) }))
+      }
     }
   })()
 }
@@ -571,7 +626,11 @@ async function resetScale(): Promise<void> {
 async function resetPosition(): Promise<void> {
   await runAction('position-reset', async () => {
     const result = await frame!.plugin.request('island.position.reset')
-    handleActionResult(result, '已重置为停靠边缘居中。', '重置悬浮岛位置失败。')
+    handleActionResult(
+      result,
+      t(uiLanguage(), 'panel.positionReset'),
+      t(uiLanguage(), 'panel.positionResetFailed')
+    )
   })
 }
 
@@ -583,9 +642,12 @@ async function savePath(): Promise<void> {
     if (result.ok) {
       pathDraft = null
       pathDirty = false
-      showNotice('success', value ? '已保存自定义 Helper 路径。' : '已清除自定义 Helper 路径。')
+      showNotice(
+        'success',
+        t(uiLanguage(), value ? 'panel.pathSaved' : 'panel.pathCleared')
+      )
     } else {
-      showNotice('danger', result.error || '保存 Helper 路径失败。')
+      showNotice('danger', result.error || t(uiLanguage(), 'panel.pathSaveFailed'))
     }
   })
 }
@@ -597,9 +659,9 @@ async function clearPath(): Promise<void> {
     if (result.ok) {
       pathDraft = null
       pathDirty = false
-      showNotice('success', '已清除自定义 Helper 路径，恢复使用缓存版本。')
+      showNotice('success', t(uiLanguage(), 'panel.pathClearedCache'))
     } else {
-      showNotice('danger', result.error || '清除 Helper 路径失败。')
+      showNotice('danger', result.error || t(uiLanguage(), 'panel.pathClearFailed'))
     }
   })
 }
@@ -608,8 +670,8 @@ async function downloadHelper(): Promise<void> {
   await runAction('helper-download', async () => {
     const result = await frame!.plugin.request('island.helper.download')
     adoptActionResult(result)
-    if (result.ok) showNotice('success', '桌面悬浮岛已启动。')
-    else showNotice('danger', result.error || 'Helper 未能启动，请查看 Helper 状态与错误指引。')
+    if (result.ok) showNotice('success', t(uiLanguage(), 'panel.helperStarted'))
+    else showNotice('danger', result.error || t(uiLanguage(), 'panel.helperStartFailed'))
   })
 }
 
@@ -617,8 +679,8 @@ async function restartHelper(): Promise<void> {
   await runAction('helper-restart', async () => {
     const result = await frame!.plugin.request('island.helper.restart')
     adoptActionResult(result)
-    if (result.ok) showNotice('success', 'Helper 已启动。')
-    else showNotice('danger', result.error || 'Helper 未启动，请查看 Helper 状态与错误指引。')
+    if (result.ok) showNotice('success', t(uiLanguage(), 'panel.helperRestarted'))
+    else showNotice('danger', result.error || t(uiLanguage(), 'panel.helperRestartFailed'))
   })
 }
 
@@ -626,7 +688,7 @@ async function refresh(): Promise<void> {
   await runAction('refresh', async () => {
     const state = await frame!.plugin.request('island.refresh')
     adoptState(state)
-    showNotice('success', '已刷新 Agent 与 Bot 状态。')
+    showNotice('success', t(uiLanguage(), 'panel.refreshed'))
   })
 }
 
@@ -636,7 +698,7 @@ async function dismiss(id?: string, all = false): Promise<void> {
     const input: IslandDismissInput | undefined = all ? { all: true } : id ? { id } : undefined
     const result = await frame!.plugin.request('island.dismiss', input)
     adoptActionResult(result)
-    if (!result.ok) showNotice('danger', result.error || '清除未读失败。')
+    if (!result.ok) showNotice('danger', result.error || t(uiLanguage(), 'panel.dismissFailed'))
   })
 }
 
@@ -652,12 +714,15 @@ async function jumpTo(id: string): Promise<void> {
         ? result.steps.find((step) => step && step.ok === false)
         : undefined
       if (failedStep) {
-        showNotice('warning', `已跳转，但有步骤未完成：${failedStep.detail || failedStep.step}`)
+        showNotice(
+          'warning',
+          t(uiLanguage(), 'panel.jumpPartial', { detail: failedStep.detail || failedStep.step })
+        )
       } else {
-        showNotice('success', '已跳转到目标位置。')
+        showNotice('success', t(uiLanguage(), 'panel.jumped'))
       }
     } else {
-      showNotice('danger', result.error?.message || '跳转失败。')
+      showNotice('danger', result.error?.message || t(uiLanguage(), 'panel.jumpFailed'))
     }
   })
 }
@@ -737,19 +802,21 @@ function onChange(event: Event): void {
     }
     if (action === 'toggle-bot-monitor') {
       const enabled = target.checked
+      const language = uiLanguage()
       void updateSettings(
         'botMonitor',
         { enableBotMonitor: enabled },
-        enabled ? '已开启 Orca Bot 监控。' : '已关闭 Orca Bot 监控。'
+        t(language, enabled ? 'panel.botMonitorOn' : 'panel.botMonitorOff')
       )
       return
     }
     if (action === 'toggle-notifications') {
       const enabled = target.checked
+      const language = uiLanguage()
       void updateSettings(
         'notifications',
         { enableNotifications: enabled },
-        enabled ? '已开启系统通知。' : '已关闭系统通知。'
+        t(language, enabled ? 'panel.notificationsOn' : 'panel.notificationsOff')
       )
       return
     }
@@ -762,18 +829,37 @@ function onChange(event: Event): void {
   }
   if (target instanceof HTMLSelectElement) {
     const setting = target.dataset.setting
+    if (setting === 'language') {
+      const value = target.value
+      if (!isUiLanguage(value)) return
+      if (current && current.settings.language === value) return
+      setLanguageOptimistic(value)
+      render()
+      void updateSettings(
+        'language',
+        { language: value },
+        t(value, 'panel.languageSet', { label: languageLabel(value) })
+      )
+      return
+    }
     if (setting === 'visibility' || setting === 'dockEdge') {
       const value = target.value
-      const key = setting === 'visibility' ? 'visibility' : 'dockEdge'
-      const okText =
-        setting === 'visibility'
-          ? `显示时机已设为“${VISIBILITY_LABELS[value as IslandSettings['visibility']] ?? value}”。`
-          : `停靠位置已设为“${DOCK_LABELS[value as IslandSettings['dockEdge']] ?? value}”。`
-      const patch: SettingsPatch =
-        setting === 'visibility'
-          ? { visibility: value as IslandSettings['visibility'] }
-          : { dockEdge: value as IslandSettings['dockEdge'] }
-      void updateSettings(key, patch, okText)
+      const language = uiLanguage()
+      if (setting === 'visibility') {
+        const mode = value as IslandSettings['visibility']
+        void updateSettings(
+          'visibility',
+          { visibility: mode },
+          t(language, 'panel.visibilitySet', { label: visibilityLabel(mode, language) })
+        )
+      } else {
+        const edge = value as IslandSettings['dockEdge']
+        void updateSettings(
+          'dockEdge',
+          { dockEdge: edge },
+          t(language, 'panel.dockSet', { label: dockLabel(edge, language) })
+        )
+      }
     }
   }
 }
@@ -809,7 +895,8 @@ function onInput(event: Event): void {
       // Only the hint text changes; avoid a full render while typing.
       const hint = target.parentElement?.parentElement?.querySelector('.field-hint')
       if (hint) {
-        hint.textContent = `非空时直接使用该可执行文件，跳过下载与 SHA-256 校验（仅用于本地自编译调试）；留空则恢复使用已校验的缓存版本。${pathDirty ? ' 有未保存的修改。' : ''}`
+        const language = uiLanguage()
+        hint.textContent = `${t(language, 'helper.pathHint')}${pathDirty ? t(language, 'helper.pathDirty') : ''}`
       }
     }
   }
@@ -817,11 +904,12 @@ function onInput(event: Event): void {
 
 function tick(): void {
   if (!current) return
+  const language = normalizeLanguage(current.settings.language)
   const now = Date.now()
   const byId = new Map(current.items.map((item) => [item.id, item]))
   for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-elapsed-id]'))) {
     const item = byId.get(el.dataset.elapsedId || '')
-    if (item) el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now))
+    if (item) el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now), language)
   }
   const latestPolledAt = current.botMonitor.lastPolledAt
   for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-relative-ts]'))) {
@@ -830,7 +918,7 @@ function tick(): void {
       if (el.dataset.relativeTs !== nextTs) el.dataset.relativeTs = nextTs
     }
     const ts = Number(el.dataset.relativeTs)
-    el.textContent = formatRelativeTime(ts, now)
+    el.textContent = formatRelativeTime(ts, now, '—', language)
   }
 }
 

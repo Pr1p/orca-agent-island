@@ -869,6 +869,20 @@ select {
   cursor: not-allowed;
 }
 
+/* Compact language switcher in the topbar (keeps the same visual weight as
+ * the small action buttons beside it). */
+.lang-select {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  height: 28px;
+  line-height: 1.2;
+}
+
+.topbar-actions .lang-select {
+  max-width: 136px;
+}
+
 .switch {
   appearance: none;
   -webkit-appearance: none;
@@ -1256,6 +1270,11 @@ select {
 "use strict";
 (() => {
   // src/types.ts
+  var UI_LANGUAGES = ["en", "zh-CN", "ko", "ja"];
+  var DEFAULT_UI_LANGUAGE = "zh-CN";
+  function isUiLanguage(value) {
+    return typeof value === "string" && UI_LANGUAGES.includes(value);
+  }
   var MAX_AVATAR_KEY_CHARS = 128;
   var MAX_AVATAR_EMOJI_CHARS = 16;
   var MAX_AVATAR_DATA_URI_CHARS = 220 * 1024;
@@ -1279,22 +1298,1228 @@ select {
   var DEFAULT_ISLAND_SCALE = 0.8;
   var MAX_ISLAND_SCALE = 1.3;
 
+  // src/i18n.ts
+  var LANGUAGE_LABELS = {
+    en: "English",
+    "zh-CN": "简体中文",
+    ko: "한국어",
+    ja: "日本語"
+  };
+  var ZH_CN = {
+    "lang.label": "界面语言",
+    "lang.hint": "控制台、状态栏、桌面通知与悬浮岛 Helper 的显示语言；默认简体中文。",
+    "topbar.running": "悬浮岛运行中",
+    "topbar.degraded": "降级模式",
+    "topbar.subtitle": "v0.1.1 · 协议 v{version} · {platform}",
+    "topbar.refresh": "刷新状态",
+    "topbar.refreshing": "刷新中…",
+    "notice.dismiss": "关闭提示",
+    "banner.text": "桌面悬浮岛 Helper 未运行；状态栏计数、本控制台与系统通知仍然可用。",
+    "banner.viewHelper": "查看 Helper",
+    "kpi.working": "运行中",
+    "kpi.workingSub": "正在执行任务",
+    "kpi.workingSubIdle": "暂无运行中的 Agent",
+    "kpi.needsYou": "待确认",
+    "kpi.needsYouSub": "待确认 {blocked} · 等待 {waiting}",
+    "kpi.done": "完工",
+    "kpi.unreadSub": "其中 {count} 条未读",
+    "kpi.allSeen": "均已查看",
+    "kpi.failed": "失败",
+    "kpi.failedHint": "请查看失败原因",
+    "kpi.failedNone": "暂无失败",
+    "item.untitled": "未命名任务",
+    "item.unread": "未读",
+    "item.tokens": "{count} tokens",
+    "item.messages": "{count} 条消息",
+    "item.jump": "跳转",
+    "item.markRead": "标为已读",
+    "group.attention": "需要你处理",
+    "group.working": "运行中",
+    "group.finished": "完工与失败",
+    "items.empty": "岛上很安静：暂无正在运行、待确认或已完工的 Agent / Bot 条目。",
+    "items.title": "实时概览",
+    "items.subtitle": "{total} 个条目",
+    "items.subtitleBot": " · 含 Orca Bot",
+    "items.dismissAll": "全部标为已读（{count}）",
+    "settings.title": "悬浮岛控制",
+    "settings.on": "已开启",
+    "settings.off": "已关闭",
+    "settings.enableIsland": "启用悬浮岛",
+    "settings.enableIslandHintOn": "总开关已开启；Helper 运行时按显示时机自动显隐。",
+    "settings.enableIslandHintOff": "已关闭：不显示桌面悬浮窗，状态栏、控制台与系统通知仍可用。",
+    "settings.visibility": "显示时机",
+    "settings.visibilityHint.when-minimized": "仅当 Orca 窗口最小化或被遮挡时显示悬浮岛。",
+    "settings.visibilityHint.when-unfocused": "Orca 仍在屏幕上但失去焦点时显示悬浮岛。",
+    "settings.visibilityHint.always": "无论 Orca 是否在前台都显示悬浮岛。",
+    "settings.dock": "停靠位置",
+    "settings.dockHint.left": "悬浮岛吸附在屏幕左边缘。",
+    "settings.dockHint.right": "悬浮岛吸附在屏幕右边缘。",
+    "settings.dockHint.top": "悬浮岛吸附在屏幕顶部居中位置。",
+    "settings.dockHint.bottom": "悬浮岛吸附在屏幕底部居中位置。",
+    "settings.dockHint.custom": "当前为自定义拖拽位置（{x}, {y}）；选择停靠边缘或将位置重置为居中会恢复吸附。",
+    "settings.resetPosition": "重置居中",
+    "settings.scale": "悬浮岛大小",
+    "settings.scaleHint": "调整桌面悬浮岛的显示大小（60%–130%，默认 80%）；拖动即时生效。",
+    "settings.reset": "重置",
+    "settings.botMonitor": "Orca Bot 监控",
+    "settings.notifications": "系统通知",
+    "settings.notificationsHintOn": "Agent 完工、失败、需要确认以及 Bot 需要你确认时发送系统通知。",
+    "settings.notificationsHintOff": "已关闭：不会发送任何系统通知。",
+    "visibility.when-minimized": "仅 Orca 最小化时",
+    "visibility.when-unfocused": "Orca 失去焦点时",
+    "visibility.always": "始终显示",
+    "dock.left": "左侧",
+    "dock.right": "右侧",
+    "dock.top": "顶部",
+    "dock.bottom": "底部",
+    "state.working": "运行中",
+    "state.blocked": "待确认",
+    "state.waiting": "等待中",
+    "state.done": "完工",
+    "state.failed": "失败",
+    "phase.idle": "未下载",
+    "phase.downloading": "下载中",
+    "phase.verifying": "校验中",
+    "phase.ready": "已就绪",
+    "phase.starting": "启动中",
+    "phase.running": "运行中",
+    "phase.stopped": "已停止",
+    "phase.error": "错误",
+    "helper.title": "桌面悬浮岛 Helper",
+    "helper.running": "运行中",
+    "helper.notRunning": "未运行",
+    "helper.platform": "平台",
+    "helper.version": "版本",
+    "helper.source": "来源",
+    "helper.processState": "进程状态",
+    "helper.executable": "可执行文件",
+    "helper.manifest": "内置 SHA-256 清单",
+    "helper.unsupportedSuffix": "（不支持）",
+    "helper.manifestUnavailable": "不可用 — 内置 SHA-256 清单为空或不合法",
+    "helper.manifestWarningStrong": "内置 SHA-256 校验清单不可用：",
+    "helper.manifestWarningText": "当前版本内置的 SHA-256 校验清单为空或不合法。点击“下载并启用悬浮岛”会明确提示并拒绝下载，绝不会下载或执行未经校验的文件。请检查发布清单，或在下方填写本地自编译的 Helper 路径进行调试。",
+    "helper.downloadWithCustom": "启用桌面悬浮岛",
+    "helper.download": "下载并启用桌面悬浮岛",
+    "helper.downloading": "正在下载…",
+    "helper.verifying": "正在校验 SHA-256…",
+    "helper.starting": "正在启动…",
+    "helper.processing": "处理中…",
+    "helper.restart": "重启 Helper",
+    "helper.redetect": "重新检测 / 启动 Helper",
+    "helper.pathLabel": "自定义 Helper 路径（高级）",
+    "helper.pathPlaceholder": "例如 C:\\Tools\\orca-agent-island-helper.exe 或 /usr/local/bin/orca-agent-island-helper",
+    "helper.savePath": "保存路径",
+    "helper.clear": "清除",
+    "helper.pathHint": "非空时直接使用该可执行文件，跳过下载与 SHA-256 校验（仅用于本地自编译调试）；留空则恢复使用已校验的缓存版本。",
+    "helper.pathDirty": " 有未保存的修改。",
+    "helper.degradedStrong": "降级模式说明：",
+    "helper.degradedText": "Helper 负责绘制桌面悬浮窗；它未运行时 Agent Island 仍通过状态栏计数、本控制台与系统通知工作。点击列表条目可跳转到对应的终端、工作区或 Bot 会话。",
+    "helper.unsignedStepsTitle": "未签名二进制的放行步骤",
+    "platform.unsupported": "不支持的平台",
+    "source.custom": "自定义路径",
+    "source.cache": "缓存版本（已校验）",
+    "source.none": "尚未就绪",
+    "target.terminal": "跳转到终端",
+    "target.workspace": "打开工作区",
+    "target.botChat": "打开 Bot 会话",
+    "bot.disabled": "已关闭：不会轮询 orca bot 列表。",
+    "bot.pollError": "轮询异常：{error}",
+    "bot.lastSuccess": "（上次成功 {time}）",
+    "bot.monitored": "已监控 {bots} 个 Bot · {items} 条可见事项",
+    "bot.throttled": "悬浮岛隐藏且 Orca 在前台：已自适应降频至 {seconds} 秒",
+    "bot.lastPolled": "上次轮询 {time}",
+    "bot.neverPolled": "尚未轮询",
+    "elapsed.sec": "{n} 秒",
+    "elapsed.minSec": "{m} 分 {s} 秒",
+    "elapsed.min": "{m} 分钟",
+    "elapsed.hourMin": "{h} 小时 {m} 分",
+    "elapsed.hour": "{h} 小时",
+    "elapsed.dayHour": "{d} 天 {h} 小时",
+    "elapsed.day": "{d} 天",
+    "rel.soon": "即将",
+    "rel.inMin": "{n} 分钟后",
+    "rel.inHour": "{n} 小时后",
+    "rel.inDay": "{n} 天后",
+    "rel.justNow": "刚刚",
+    "rel.secAgo": "{n} 秒前",
+    "rel.minAgo": "{n} 分钟前",
+    "rel.hourAgo": "{n} 小时前",
+    "rel.dayAgo": "{n} 天前",
+    "footer.privacy": "Agent Island 不收集任何数据：零遥测、面板零外链、无网络监听端口；Worker 仅在本机通过 stdin/stdout NDJSON 与 Helper 通信。",
+    "loading.connectTitle": "无法连接到 Agent Island worker",
+    "loading.retry": "重试连接",
+    "loading.emptyTitle": "暂无状态",
+    "loading.emptyText": "worker 尚未返回状态，请点击重试。",
+    "loading.title": "正在加载 Agent Island…",
+    "loading.text": "正在向插件 worker 获取当前状态。",
+    "fatal.noOrcaTitle": "请在 Orca 中打开此控制台",
+    "fatal.noOrcaText": "Agent Island 控制台是一个受沙箱保护的 Orca 面板，需要通过 Orca 的插件系统加载后才能读取状态。",
+    "panel.unknownError": "未知错误",
+    "panel.invalidState": "worker 返回的状态格式无效。",
+    "panel.requestFailed": "请求失败：{detail}",
+    "panel.saveSettingsFailed": "保存设置失败。",
+    "panel.islandOn": "悬浮岛已开启。",
+    "panel.islandOff": "悬浮岛已关闭（状态栏与控制台仍可用）。",
+    "panel.toggleIslandFailed": "切换悬浮岛失败。",
+    "panel.scaleFailed": "调整悬浮岛大小失败。",
+    "panel.scaleReset": "悬浮岛大小已重置为 {percent}%。",
+    "panel.scaleSaveFailed": "保存悬浮岛大小失败。",
+    "panel.positionReset": "已重置为停靠边缘居中。",
+    "panel.positionResetFailed": "重置悬浮岛位置失败。",
+    "panel.pathSaved": "已保存自定义 Helper 路径。",
+    "panel.pathCleared": "已清除自定义 Helper 路径。",
+    "panel.pathSaveFailed": "保存 Helper 路径失败。",
+    "panel.pathClearedCache": "已清除自定义 Helper 路径，恢复使用缓存版本。",
+    "panel.pathClearFailed": "清除 Helper 路径失败。",
+    "panel.helperStarted": "桌面悬浮岛已启动。",
+    "panel.helperStartFailed": "Helper 未能启动，请查看 Helper 状态与错误指引。",
+    "panel.helperRestarted": "Helper 已启动。",
+    "panel.helperRestartFailed": "Helper 未启动，请查看 Helper 状态与错误指引。",
+    "panel.refreshed": "已刷新 Agent 与 Bot 状态。",
+    "panel.dismissFailed": "清除未读失败。",
+    "panel.jumpPartial": "已跳转，但有步骤未完成：{detail}",
+    "panel.jumped": "已跳转到目标位置。",
+    "panel.jumpFailed": "跳转失败。",
+    "panel.visibilitySet": "显示时机已设为“{label}”。",
+    "panel.dockSet": "停靠位置已设为“{label}”。",
+    "panel.languageSet": "界面语言已切换为“{label}”。",
+    "panel.botMonitorOn": "已开启 Orca Bot 监控。",
+    "panel.botMonitorOff": "已关闭 Orca Bot 监控。",
+    "panel.notificationsOn": "已开启系统通知。",
+    "panel.notificationsOff": "已关闭系统通知。",
+    "status.degraded": "降级模式",
+    "statusBar.needsYou": "{count} 待确认",
+    "statusBar.done": "{count} 完工",
+    "statusBar.working": "{count} 运行中",
+    "statusBar.text": "Island · {parts}",
+    "statusBar.running": "悬浮岛运行中",
+    "statusBar.offSuffix": " · 悬浮岛已关闭",
+    "statusBar.tooltip": "Agent Island · {helper}{off} · 点击切换悬浮岛显示",
+    "summary.downloading": "正在下载 Helper…",
+    "summary.verifying": "正在校验 SHA-256…",
+    "summary.starting": "正在启动 Helper…",
+    "summary.running": "运行中",
+    "summary.ready": "已就绪（未运行）",
+    "summary.stopped": "已停止",
+    "summary.error": "错误",
+    "summary.unsupported": "当前平台不支持",
+    "summary.manifestUnavailable": "校验清单不可用",
+    "summary.idleManifest": "未下载 · 校验清单不可用",
+    "summary.idleNone": "未下载",
+    "summary.idleNotRunning": "未运行",
+    "notify.agentFailedTitle": "Agent 失败：{title}",
+    "notify.agentFailedBody": "任务未完成，点击 Agent Island 查看详情。",
+    "notify.agentDoneTitle": "Agent 完工：{title}",
+    "notify.agentDoneBody": "任务已完成，点击 Agent Island 查看详情。",
+    "notify.agentBlockedTitle": "Agent 需要你确认：{title}",
+    "notify.agentWaitingTitle": "Agent 等待你输入：{title}",
+    "notify.agentAttentionBody": "点击 Agent Island 跳转到对应终端。",
+    "notify.botName": "Orca Bot「{name}」",
+    "notify.botFallback": "Orca Bot",
+    "notify.botNeedsYouTitle": "{bot}需要你确认{number}",
+    "notify.botNeedsYouBody": "有待确认事项，点击 Agent Island 查看。",
+    "command.toggleOff": "Agent Island 悬浮岛已关闭（状态栏与控制台仍可用）。",
+    "command.toggleOn": "Agent Island 悬浮岛已开启。",
+    "command.toggleOnDegraded": "Agent Island 已开启，但桌面悬浮岛未运行：{summary}",
+    "command.helperRestarted": "桌面悬浮岛 Helper 已重启。",
+    "command.helperNotStarted": "Helper 未启动：{detail}",
+    "command.refreshed": "Agent Island 已刷新：{needsYou} 待确认，{working} 运行中，{unreadDone} 完工未读，{total} 条目。",
+    "command.consoleNotFound": "未找到已加载的 Agent Island 插件 key，请点击右侧边栏的 Agent Island 图标打开控制台。",
+    "command.consoleOpened": "已在右侧边栏打开 Agent Island 控制台。",
+    "command.consoleOpenFailed": "无法自动打开控制台（{detail}）；请点击右侧边栏的 Agent Island 图标。",
+    "error.actionFailed": "操作失败：{detail}",
+    "error.jumpFailed": "跳转失败：{detail}",
+    "error.itemNotFound": "条目不存在或已结束。",
+    "error.noTarget": "该条目没有可跳转的目标。",
+    "error.missingVisible": "缺少 visible 参数。",
+    "error.invalidParams": "参数格式无效。",
+    "error.idRequired": "id 必须是非空字符串。",
+    "error.allBoolean": "all 必须是布尔值。",
+    "error.missingItemId": "缺少条目 id。",
+    "error.invalidThemeInput": "invalid_input: 参数格式无效。",
+    "error.invalidThemeMode": "invalid_input: mode 必须是 light 或 dark。",
+    "error.helperStartFailed": "Helper 未能启动，请查看下方状态与错误指引。",
+    "error.helperNotStarted": "Helper 未启动，请查看下方状态与错误指引。",
+    "error.degradedReason": "桌面悬浮岛 Helper 未运行（{summary}）；状态栏、控制台与系统通知仍可用。",
+    "error.degradedWithError": "{title}：{message}",
+    "settingsError.invalid": "设置参数格式无效。",
+    "settingsError.unknown": "未知的设置项：{key}",
+    "settingsError.visibility": "显示时机只能是 when-minimized、when-unfocused 或 always。",
+    "settingsError.dockEdge": "停靠边缘只能是 left、right、top 或 bottom。",
+    "settingsError.boolean": "{key} 必须是布尔值。",
+    "settingsError.pathString": "helperBinaryPath 必须是字符串。",
+    "settingsError.pathTooLong": "Helper 路径过长。",
+    "settingsError.scale": "悬浮岛大小必须在 0.6 到 1.3 之间。",
+    "settingsError.language": "界面语言只能是 en、zh-CN、ko 或 ja。",
+    "settingsError.empty": "没有需要更新的设置项。"
+  };
+  var EN = {
+    "lang.label": "Interface language",
+    "lang.hint": "Display language for the console, status bar, desktop notifications and floating-island helper. Defaults to Simplified Chinese.",
+    "topbar.running": "Island running",
+    "topbar.degraded": "Degraded mode",
+    "topbar.subtitle": "v0.1.1 · Protocol v{version} · {platform}",
+    "topbar.refresh": "Refresh",
+    "topbar.refreshing": "Refreshing…",
+    "notice.dismiss": "Dismiss notice",
+    "banner.text": "The floating-island helper is not running; the status bar counts, this console and system notifications are still available.",
+    "banner.viewHelper": "View helper",
+    "kpi.working": "Working",
+    "kpi.workingSub": "Running tasks",
+    "kpi.workingSubIdle": "No working agents",
+    "kpi.needsYou": "Needs you",
+    "kpi.needsYouSub": "Blocked {blocked} · Waiting {waiting}",
+    "kpi.done": "Done",
+    "kpi.unreadSub": "{count} unread",
+    "kpi.allSeen": "All seen",
+    "kpi.failed": "Failed",
+    "kpi.failedHint": "Check the failure reason",
+    "kpi.failedNone": "No failures",
+    "item.untitled": "Untitled task",
+    "item.unread": "Unread",
+    "item.tokens": "{count} tokens",
+    "item.messages": "{count} messages",
+    "item.jump": "Jump",
+    "item.markRead": "Mark read",
+    "group.attention": "Needs your attention",
+    "group.working": "Working",
+    "group.finished": "Done & failed",
+    "items.empty": "All quiet on the island: no working, blocked or finished Agent / Bot items yet.",
+    "items.title": "Live overview",
+    "items.subtitle": "{total} items",
+    "items.subtitleBot": " · incl. Orca Bot",
+    "items.dismissAll": "Mark all read ({count})",
+    "settings.title": "Island controls",
+    "settings.on": "On",
+    "settings.off": "Off",
+    "settings.enableIsland": "Enable floating island",
+    "settings.enableIslandHintOn": "Master switch is on; while the helper runs the island follows the visibility mode.",
+    "settings.enableIslandHintOff": "Off: no floating window is shown; the status bar, console and system notifications still work.",
+    "settings.visibility": "Visibility mode",
+    "settings.visibilityHint.when-minimized": "Show the floating island only while the Orca window is minimized or occluded.",
+    "settings.visibilityHint.when-unfocused": "Show the floating island while Orca is still on screen but unfocused.",
+    "settings.visibilityHint.always": "Always show the floating island, whether or not Orca is in the foreground.",
+    "settings.dock": "Dock position",
+    "settings.dockHint.left": "The floating island snaps to the left edge of the screen.",
+    "settings.dockHint.right": "The floating island snaps to the right edge of the screen.",
+    "settings.dockHint.top": "The floating island snaps to the top center of the screen.",
+    "settings.dockHint.bottom": "The floating island snaps to the bottom center of the screen.",
+    "settings.dockHint.custom": "Currently at a custom dragged position ({x}, {y}); pick a dock edge or reset to centered to snap again.",
+    "settings.resetPosition": "Reset center",
+    "settings.scale": "Island size",
+    "settings.scaleHint": "Adjust the floating island display size (60%–130%, default 80%); dragging applies immediately.",
+    "settings.reset": "Reset",
+    "settings.botMonitor": "Orca Bot monitor",
+    "settings.notifications": "System notifications",
+    "settings.notificationsHintOn": "Send a system notification when an Agent finishes, fails or needs confirmation, or a Bot needs your decision.",
+    "settings.notificationsHintOff": "Off: no system notifications will be sent.",
+    "visibility.when-minimized": "Only when Orca is minimized",
+    "visibility.when-unfocused": "When Orca loses focus",
+    "visibility.always": "Always visible",
+    "dock.left": "Left",
+    "dock.right": "Right",
+    "dock.top": "Top",
+    "dock.bottom": "Bottom",
+    "state.working": "Working",
+    "state.blocked": "Blocked",
+    "state.waiting": "Waiting",
+    "state.done": "Done",
+    "state.failed": "Failed",
+    "phase.idle": "Not downloaded",
+    "phase.downloading": "Downloading",
+    "phase.verifying": "Verifying",
+    "phase.ready": "Ready",
+    "phase.starting": "Starting",
+    "phase.running": "Running",
+    "phase.stopped": "Stopped",
+    "phase.error": "Error",
+    "helper.title": "Desktop floating-island helper",
+    "helper.running": "Running",
+    "helper.notRunning": "Not running",
+    "helper.platform": "Platform",
+    "helper.version": "Version",
+    "helper.source": "Source",
+    "helper.processState": "Process state",
+    "helper.executable": "Executable",
+    "helper.manifest": "Built-in SHA-256 manifest",
+    "helper.unsupportedSuffix": " (unsupported)",
+    "helper.manifestUnavailable": "Unavailable — built-in SHA-256 manifest is empty or invalid",
+    "helper.manifestWarningStrong": "Built-in SHA-256 manifest unavailable: ",
+    "helper.manifestWarningText": "The built-in SHA-256 manifest for this version is empty or invalid. Clicking “Download and enable island” will clearly warn and refuse to download; unverified files are never downloaded or executed. Check the release manifest, or enter a locally built helper path below for debugging.",
+    "helper.downloadWithCustom": "Enable floating island",
+    "helper.download": "Download and enable floating island",
+    "helper.downloading": "Downloading…",
+    "helper.verifying": "Verifying SHA-256…",
+    "helper.starting": "Starting…",
+    "helper.processing": "Working…",
+    "helper.restart": "Restart helper",
+    "helper.redetect": "Re-detect / start helper",
+    "helper.pathLabel": "Custom helper path (advanced)",
+    "helper.pathPlaceholder": "e.g. C:\\Tools\\orca-agent-island-helper.exe or /usr/local/bin/orca-agent-island-helper",
+    "helper.savePath": "Save path",
+    "helper.clear": "Clear",
+    "helper.pathHint": "When set, this executable is used directly and download plus SHA-256 verification are skipped (for local self-built debugging only); leave empty to use the verified cached build.",
+    "helper.pathDirty": " Unsaved changes.",
+    "helper.degradedStrong": "Degraded mode: ",
+    "helper.degradedText": "The helper draws the floating window; while it is not running, Agent Island still works through the status bar counts, this console and system notifications. Click a list item to jump to its terminal, workspace or Bot chat.",
+    "helper.unsignedStepsTitle": "Allow steps for unsigned binaries",
+    "platform.unsupported": "Unsupported platform",
+    "source.custom": "Custom path",
+    "source.cache": "Cached build (verified)",
+    "source.none": "Not ready yet",
+    "target.terminal": "Open terminal",
+    "target.workspace": "Open workspace",
+    "target.botChat": "Open Bot chat",
+    "bot.disabled": "Disabled: the orca bot list is not polled.",
+    "bot.pollError": "Polling error: {error}",
+    "bot.lastSuccess": " (last success {time})",
+    "bot.monitored": "Monitoring {bots} bots · {items} visible items",
+    "bot.throttled": "Island hidden and Orca in foreground: adaptively throttled to {seconds}s",
+    "bot.lastPolled": "Last polled {time}",
+    "bot.neverPolled": "Not polled yet",
+    "elapsed.sec": "{n}s",
+    "elapsed.minSec": "{m}m {s}s",
+    "elapsed.min": "{m}m",
+    "elapsed.hourMin": "{h}h {m}m",
+    "elapsed.hour": "{h}h",
+    "elapsed.dayHour": "{d}d {h}h",
+    "elapsed.day": "{d}d",
+    "rel.soon": "soon",
+    "rel.inMin": "in {n}m",
+    "rel.inHour": "in {n}h",
+    "rel.inDay": "in {n}d",
+    "rel.justNow": "just now",
+    "rel.secAgo": "{n}s ago",
+    "rel.minAgo": "{n}m ago",
+    "rel.hourAgo": "{n}h ago",
+    "rel.dayAgo": "{n}d ago",
+    "footer.privacy": "Agent Island collects no data: zero telemetry, no external links in the panel, no network listening ports; the worker only talks to the helper locally via stdin/stdout NDJSON.",
+    "loading.connectTitle": "Cannot connect to the Agent Island worker",
+    "loading.retry": "Retry connection",
+    "loading.emptyTitle": "No status yet",
+    "loading.emptyText": "The worker has not returned a state yet; click retry.",
+    "loading.title": "Loading Agent Island…",
+    "loading.text": "Fetching the current state from the plugin worker.",
+    "fatal.noOrcaTitle": "Open this console inside Orca",
+    "fatal.noOrcaText": "The Agent Island console is a sandboxed Orca panel; it must be loaded through Orca’s plugin system before it can read state.",
+    "panel.unknownError": "Unknown error",
+    "panel.invalidState": "The worker returned an invalid state shape.",
+    "panel.requestFailed": "Request failed: {detail}",
+    "panel.saveSettingsFailed": "Failed to save settings.",
+    "panel.islandOn": "Floating island enabled.",
+    "panel.islandOff": "Floating island disabled (status bar and console remain available).",
+    "panel.toggleIslandFailed": "Failed to toggle the floating island.",
+    "panel.scaleFailed": "Failed to adjust the island size.",
+    "panel.scaleReset": "Island size reset to {percent}%.",
+    "panel.scaleSaveFailed": "Failed to save the island size.",
+    "panel.positionReset": "Reset to the centered dock edge.",
+    "panel.positionResetFailed": "Failed to reset the island position.",
+    "panel.pathSaved": "Custom helper path saved.",
+    "panel.pathCleared": "Custom helper path cleared.",
+    "panel.pathSaveFailed": "Failed to save the helper path.",
+    "panel.pathClearedCache": "Custom helper path cleared; using the cached build again.",
+    "panel.pathClearFailed": "Failed to clear the helper path.",
+    "panel.helperStarted": "Desktop floating island started.",
+    "panel.helperStartFailed": "The helper could not start; check the helper status and error guidance.",
+    "panel.helperRestarted": "Helper started.",
+    "panel.helperRestartFailed": "The helper did not start; check the helper status and error guidance.",
+    "panel.refreshed": "Agent and Bot status refreshed.",
+    "panel.dismissFailed": "Failed to clear unread items.",
+    "panel.jumpPartial": "Jumped, but some steps did not complete: {detail}",
+    "panel.jumped": "Jumped to the target.",
+    "panel.jumpFailed": "Jump failed.",
+    "panel.visibilitySet": "Visibility mode set to “{label}”.",
+    "panel.dockSet": "Dock position set to “{label}”.",
+    "panel.languageSet": "Interface language switched to “{label}”.",
+    "panel.botMonitorOn": "Orca Bot monitoring enabled.",
+    "panel.botMonitorOff": "Orca Bot monitoring disabled.",
+    "panel.notificationsOn": "System notifications enabled.",
+    "panel.notificationsOff": "System notifications disabled.",
+    "status.degraded": "Degraded mode",
+    "statusBar.needsYou": "{count} blocked",
+    "statusBar.done": "{count} done",
+    "statusBar.working": "{count} working",
+    "statusBar.text": "Island · {parts}",
+    "statusBar.running": "Island running",
+    "statusBar.offSuffix": " · island off",
+    "statusBar.tooltip": "Agent Island · {helper}{off} · Click to toggle the floating island",
+    "summary.downloading": "Downloading helper…",
+    "summary.verifying": "Verifying SHA-256…",
+    "summary.starting": "Starting helper…",
+    "summary.running": "Running",
+    "summary.ready": "Ready (not running)",
+    "summary.stopped": "Stopped",
+    "summary.error": "Error",
+    "summary.unsupported": "Unsupported platform",
+    "summary.manifestUnavailable": "Manifest unavailable",
+    "summary.idleManifest": "Not downloaded · manifest unavailable",
+    "summary.idleNone": "Not downloaded",
+    "summary.idleNotRunning": "Not running",
+    "notify.agentFailedTitle": "Agent failed: {title}",
+    "notify.agentFailedBody": "The task did not finish; click Agent Island to see details.",
+    "notify.agentDoneTitle": "Agent finished: {title}",
+    "notify.agentDoneBody": "The task is complete; click Agent Island to see details.",
+    "notify.agentBlockedTitle": "Agent needs confirmation: {title}",
+    "notify.agentWaitingTitle": "Agent is waiting for input: {title}",
+    "notify.agentAttentionBody": "Click Agent Island to jump to the terminal.",
+    "notify.botName": 'Orca Bot "{name}"',
+    "notify.botFallback": "Orca Bot",
+    "notify.botNeedsYouTitle": "{bot} needs your confirmation{number}",
+    "notify.botNeedsYouBody": "There is an item awaiting your decision; click Agent Island to review.",
+    "command.toggleOff": "Agent Island floating island disabled (status bar and console remain available).",
+    "command.toggleOn": "Agent Island floating island enabled.",
+    "command.toggleOnDegraded": "Agent Island is on, but the desktop floating island is not running: {summary}",
+    "command.helperRestarted": "Desktop floating-island helper restarted.",
+    "command.helperNotStarted": "Helper did not start: {detail}",
+    "command.refreshed": "Agent Island refreshed: {needsYou} blocked, {working} working, {unreadDone} unread done, {total} items.",
+    "command.consoleNotFound": "No loaded Agent Island plugin key was found; click the Agent Island icon in the right sidebar to open the console.",
+    "command.consoleOpened": "Agent Island console opened in the right sidebar.",
+    "command.consoleOpenFailed": "Could not open the console automatically ({detail}); click the Agent Island icon in the right sidebar.",
+    "error.actionFailed": "Action failed: {detail}",
+    "error.jumpFailed": "Jump failed: {detail}",
+    "error.itemNotFound": "The item does not exist or has ended.",
+    "error.noTarget": "This item has no jump target.",
+    "error.missingVisible": "Missing visible parameter.",
+    "error.invalidParams": "Invalid parameter format.",
+    "error.idRequired": "id must be a non-empty string.",
+    "error.allBoolean": "all must be a boolean.",
+    "error.missingItemId": "Missing item id.",
+    "error.invalidThemeInput": "invalid_input: invalid parameter format.",
+    "error.invalidThemeMode": "invalid_input: mode must be light or dark.",
+    "error.helperStartFailed": "The helper could not start; check the status and error guidance below.",
+    "error.helperNotStarted": "The helper did not start; check the status and error guidance below.",
+    "error.degradedReason": "Desktop floating-island helper is not running ({summary}); the status bar, console and system notifications still work.",
+    "error.degradedWithError": "{title}: {message}",
+    "settingsError.invalid": "Invalid settings payload.",
+    "settingsError.unknown": "Unknown setting: {key}",
+    "settingsError.visibility": "Visibility must be when-minimized, when-unfocused or always.",
+    "settingsError.dockEdge": "Dock edge must be left, right, top or bottom.",
+    "settingsError.boolean": "{key} must be a boolean.",
+    "settingsError.pathString": "helperBinaryPath must be a string.",
+    "settingsError.pathTooLong": "Helper path is too long.",
+    "settingsError.scale": "Island size must be between 0.6 and 1.3.",
+    "settingsError.language": "Language must be en, zh-CN, ko or ja.",
+    "settingsError.empty": "No settings to update."
+  };
+  var KO = {
+    "lang.label": "인터페이스 언어",
+    "lang.hint": "콘솔, 상태 표시줄, 데스크톱 알림 및 플로팅 섬 도우미의 표시 언어입니다. 기본값은 중국어 간체입니다.",
+    "topbar.running": "섬 실행 중",
+    "topbar.degraded": "저하 모드",
+    "topbar.subtitle": "v0.1.1 · 프로토콜 v{version} · {platform}",
+    "topbar.refresh": "상태 새로고침",
+    "topbar.refreshing": "새로고침 중…",
+    "notice.dismiss": "알림 닫기",
+    "banner.text": "데스크톱 플로팅 섬 도우미가 실행 중이 아닙니다. 상태 표시줄 카운트, 이 콘솔 및 시스템 알림은 계속 사용할 수 있습니다.",
+    "banner.viewHelper": "도우미 보기",
+    "kpi.working": "실행 중",
+    "kpi.workingSub": "작업 실행 중",
+    "kpi.workingSubIdle": "실행 중인 Agent 없음",
+    "kpi.needsYou": "확인 필요",
+    "kpi.needsYouSub": "확인 필요 {blocked} · 대기 {waiting}",
+    "kpi.done": "완료",
+    "kpi.unreadSub": "읽지 않음 {count}개",
+    "kpi.allSeen": "모두 확인함",
+    "kpi.failed": "실패",
+    "kpi.failedHint": "실패 원인을 확인하세요",
+    "kpi.failedNone": "실패 없음",
+    "item.untitled": "제목 없는 작업",
+    "item.unread": "읽지 않음",
+    "item.tokens": "{count} 토큰",
+    "item.messages": "메시지 {count}개",
+    "item.jump": "이동",
+    "item.markRead": "읽음으로 표시",
+    "group.attention": "처리 필요",
+    "group.working": "실행 중",
+    "group.finished": "완료 및 실패",
+    "items.empty": "섬이 조용합니다. 현재 실행 중이거나 확인이 필요하거나 완료된 Agent / Bot 항목이 없습니다.",
+    "items.title": "실시간 개요",
+    "items.subtitle": "{total}개 항목",
+    "items.subtitleBot": " · Orca Bot 포함",
+    "items.dismissAll": "모두 읽음으로 표시({count})",
+    "settings.title": "플로팅 섬 제어",
+    "settings.on": "켜짐",
+    "settings.off": "꺼짐",
+    "settings.enableIsland": "플로팅 섬 사용",
+    "settings.enableIslandHintOn": "마스터 스위치가 켜져 있습니다. 도우미 실행 중에는 표시 시점에 따라 자동으로 표시/숨김됩니다.",
+    "settings.enableIslandHintOff": "꺼짐: 데스크톱 플로팅 창을 표시하지 않습니다. 상태 표시줄, 콘솔 및 시스템 알림은 계속 사용할 수 있습니다.",
+    "settings.visibility": "표시 시점",
+    "settings.visibilityHint.when-minimized": "Orca 창이 최소화되거나 가려진 경우에만 플로팅 섬을 표시합니다.",
+    "settings.visibilityHint.when-unfocused": "Orca가 화면에 있지만 포커스를 잃었을 때 플로팅 섬을 표시합니다.",
+    "settings.visibilityHint.always": "Orca가 포그라운드에 있든 없든 항상 플로팅 섬을 표시합니다.",
+    "settings.dock": "도킹 위치",
+    "settings.dockHint.left": "플로팅 섬이 화면 왼쪽 가장자리에 붙습니다.",
+    "settings.dockHint.right": "플로팅 섬이 화면 오른쪽 가장자리에 붙습니다.",
+    "settings.dockHint.top": "플로팅 섬이 화면 상단 중앙에 붙습니다.",
+    "settings.dockHint.bottom": "플로팅 섬이 화면 하단 중앙에 붙습니다.",
+    "settings.dockHint.custom": "현재 사용자 지정 드래그 위치({x}, {y})입니다. 도킹 가장자리를 선택하거나 중앙으로 재설정하면 다시 붙습니다.",
+    "settings.resetPosition": "중앙으로 재설정",
+    "settings.scale": "플로팅 섬 크기",
+    "settings.scaleHint": "데스크톱 플로팅 섬의 표시 크기를 조정합니다(60%–130%, 기본 80%). 드래그하면 즉시 적용됩니다.",
+    "settings.reset": "재설정",
+    "settings.botMonitor": "Orca Bot 모니터링",
+    "settings.notifications": "시스템 알림",
+    "settings.notificationsHintOn": "Agent가 완료, 실패 또는 확인이 필요하거나 Bot이 결정을 요청할 때 시스템 알림을 보냅니다.",
+    "settings.notificationsHintOff": "꺼짐: 시스템 알림을 보내지 않습니다.",
+    "visibility.when-minimized": "Orca 최소화 시에만",
+    "visibility.when-unfocused": "Orca 포커스 상실 시",
+    "visibility.always": "항상 표시",
+    "dock.left": "왼쪽",
+    "dock.right": "오른쪽",
+    "dock.top": "상단",
+    "dock.bottom": "하단",
+    "state.working": "실행 중",
+    "state.blocked": "확인 필요",
+    "state.waiting": "대기 중",
+    "state.done": "완료",
+    "state.failed": "실패",
+    "phase.idle": "다운로드 안 됨",
+    "phase.downloading": "다운로드 중",
+    "phase.verifying": "검증 중",
+    "phase.ready": "준비됨",
+    "phase.starting": "시작 중",
+    "phase.running": "실행 중",
+    "phase.stopped": "중지됨",
+    "phase.error": "오류",
+    "helper.title": "데스크톱 플로팅 섬 도우미",
+    "helper.running": "실행 중",
+    "helper.notRunning": "실행 안 됨",
+    "helper.platform": "플랫폼",
+    "helper.version": "버전",
+    "helper.source": "출처",
+    "helper.processState": "프로세스 상태",
+    "helper.executable": "실행 파일",
+    "helper.manifest": "내장 SHA-256 목록",
+    "helper.unsupportedSuffix": " (지원되지 않음)",
+    "helper.manifestUnavailable": "사용 불가 — 내장 SHA-256 목록이 비어 있거나 유효하지 않음",
+    "helper.manifestWarningStrong": "내장 SHA-256 검증 목록을 사용할 수 없음: ",
+    "helper.manifestWarningText": "현재 버전의 내장 SHA-256 검증 목록이 비어 있거나 유효하지 않습니다. “플로팅 섬 다운로드 및 사용”을 클릭하면 명확히 안내하고 다운로드를 거부하며, 검증되지 않은 파일은 절대 다운로드하거나 실행하지 않습니다. 릴리스 목록을 확인하거나 아래에 로컬에서 빌드한 도우미 경로를 입력해 디버그하세요.",
+    "helper.downloadWithCustom": "플로팅 섬 사용",
+    "helper.download": "플로팅 섬 다운로드 및 사용",
+    "helper.downloading": "다운로드 중…",
+    "helper.verifying": "SHA-256 검증 중…",
+    "helper.starting": "시작 중…",
+    "helper.processing": "처리 중…",
+    "helper.restart": "도우미 재시작",
+    "helper.redetect": "다시 감지 / 도우미 시작",
+    "helper.pathLabel": "사용자 지정 도우미 경로(고급)",
+    "helper.pathPlaceholder": "예: C:\\Tools\\orca-agent-island-helper.exe 또는 /usr/local/bin/orca-agent-island-helper",
+    "helper.savePath": "경로 저장",
+    "helper.clear": "지우기",
+    "helper.pathHint": "값이 있으면 해당 실행 파일을 직접 사용하고 다운로드와 SHA-256 검증을 건너뜁니다(로컬 자체 빌드 디버그 전용). 비워 두면 검증된 캐시 버전을 사용합니다.",
+    "helper.pathDirty": " 저장하지 않은 변경 사항이 있습니다.",
+    "helper.degradedStrong": "저하 모드 설명: ",
+    "helper.degradedText": "도우미가 데스크톱 플로팅 창을 그립니다. 도우미가 실행되지 않아도 Agent Island는 상태 표시줄 카운트, 이 콘솔 및 시스템 알림으로 계속 작동합니다. 목록 항목을 클릭하면 해당 터미널, 작업 공간 또는 Bot 대화로 이동합니다.",
+    "helper.unsignedStepsTitle": "서명되지 않은 바이너리 허용 단계",
+    "platform.unsupported": "지원되지 않는 플랫폼",
+    "source.custom": "사용자 지정 경로",
+    "source.cache": "캐시 버전(검증됨)",
+    "source.none": "아직 준비되지 않음",
+    "target.terminal": "터미널로 이동",
+    "target.workspace": "작업 공간 열기",
+    "target.botChat": "Bot 대화 열기",
+    "bot.disabled": "꺼짐: orca bot 목록을 폴링하지 않습니다.",
+    "bot.pollError": "폴링 오류: {error}",
+    "bot.lastSuccess": " (마지막 성공 {time})",
+    "bot.monitored": "Bot {bots}개 모니터링 중 · 표시 항목 {items}개",
+    "bot.throttled": "섬이 숨겨지고 Orca가 포그라운드임: 적응형으로 {seconds}초로 주기 완화",
+    "bot.lastPolled": "마지막 폴링 {time}",
+    "bot.neverPolled": "아직 폴링하지 않음",
+    "elapsed.sec": "{n}초",
+    "elapsed.minSec": "{m}분 {s}초",
+    "elapsed.min": "{m}분",
+    "elapsed.hourMin": "{h}시간 {m}분",
+    "elapsed.hour": "{h}시간",
+    "elapsed.dayHour": "{d}일 {h}시간",
+    "elapsed.day": "{d}일",
+    "rel.soon": "곧",
+    "rel.inMin": "{n}분 후",
+    "rel.inHour": "{n}시간 후",
+    "rel.inDay": "{n}일 후",
+    "rel.justNow": "방금",
+    "rel.secAgo": "{n}초 전",
+    "rel.minAgo": "{n}분 전",
+    "rel.hourAgo": "{n}시간 전",
+    "rel.dayAgo": "{n}일 전",
+    "footer.privacy": "Agent Island는 어떤 데이터도 수집하지 않습니다. 텔레메트리 없음, 패널 외부 링크 없음, 네트워크 수신 포트 없음. Worker는 로컬 stdin/stdout NDJSON으로만 Helper와 통신합니다.",
+    "loading.connectTitle": "Agent Island worker에 연결할 수 없습니다",
+    "loading.retry": "연결 다시 시도",
+    "loading.emptyTitle": "상태 없음",
+    "loading.emptyText": "worker가 아직 상태를 반환하지 않았습니다. 다시 시도를 클릭하세요.",
+    "loading.title": "Agent Island 로드 중…",
+    "loading.text": "플러그인 worker에서 현재 상태를 가져오는 중입니다.",
+    "fatal.noOrcaTitle": "Orca 안에서 이 콘솔을 여세요",
+    "fatal.noOrcaText": "Agent Island 콘솔은 샌드박스로 보호되는 Orca 패널이며, 상태를 읽으려면 Orca 플러그인 시스템을 통해 로드되어야 합니다.",
+    "panel.unknownError": "알 수 없는 오류",
+    "panel.invalidState": "worker가 반환한 상태 형식이 유효하지 않습니다.",
+    "panel.requestFailed": "요청 실패: {detail}",
+    "panel.saveSettingsFailed": "설정 저장에 실패했습니다.",
+    "panel.islandOn": "플로팅 섬이 켜졌습니다.",
+    "panel.islandOff": "플로팅 섬이 꺼졌습니다(상태 표시줄과 콘솔은 계속 사용 가능).",
+    "panel.toggleIslandFailed": "플로팅 섬 전환에 실패했습니다.",
+    "panel.scaleFailed": "플로팅 섬 크기 조정에 실패했습니다.",
+    "panel.scaleReset": "플로팅 섬 크기가 {percent}%로 재설정되었습니다.",
+    "panel.scaleSaveFailed": "플로팅 섬 크기 저장에 실패했습니다.",
+    "panel.positionReset": "도킹 가장자리 중앙으로 재설정되었습니다.",
+    "panel.positionResetFailed": "플로팅 섬 위치 재설정에 실패했습니다.",
+    "panel.pathSaved": "사용자 지정 Helper 경로가 저장되었습니다.",
+    "panel.pathCleared": "사용자 지정 Helper 경로가 지워졌습니다.",
+    "panel.pathSaveFailed": "Helper 경로 저장에 실패했습니다.",
+    "panel.pathClearedCache": "사용자 지정 Helper 경로가 지워져 캐시 버전을 다시 사용합니다.",
+    "panel.pathClearFailed": "Helper 경로 지우기에 실패했습니다.",
+    "panel.helperStarted": "데스크톱 플로팅 섬이 시작되었습니다.",
+    "panel.helperStartFailed": "Helper가 시작되지 않았습니다. Helper 상태와 오류 안내를 확인하세요.",
+    "panel.helperRestarted": "Helper가 시작되었습니다.",
+    "panel.helperRestartFailed": "Helper가 시작되지 않았습니다. Helper 상태와 오류 안내를 확인하세요.",
+    "panel.refreshed": "Agent 및 Bot 상태를 새로고침했습니다.",
+    "panel.dismissFailed": "읽지 않음 항목 지우기에 실패했습니다.",
+    "panel.jumpPartial": "이동했지만 일부 단계가 완료되지 않았습니다: {detail}",
+    "panel.jumped": "대상 위치로 이동했습니다.",
+    "panel.jumpFailed": "이동에 실패했습니다.",
+    "panel.visibilitySet": "표시 시점이 “{label}”(으)로 설정되었습니다.",
+    "panel.dockSet": "도킹 위치가 “{label}”(으)로 설정되었습니다.",
+    "panel.languageSet": "인터페이스 언어가 “{label}”(으)로 전환되었습니다.",
+    "panel.botMonitorOn": "Orca Bot 모니터링이 켜졌습니다.",
+    "panel.botMonitorOff": "Orca Bot 모니터링이 꺼졌습니다.",
+    "panel.notificationsOn": "시스템 알림이 켜졌습니다.",
+    "panel.notificationsOff": "시스템 알림이 꺼졌습니다.",
+    "status.degraded": "저하 모드",
+    "statusBar.needsYou": "{count} 확인 필요",
+    "statusBar.done": "{count} 완료",
+    "statusBar.working": "{count} 실행 중",
+    "statusBar.text": "Island · {parts}",
+    "statusBar.running": "섬 실행 중",
+    "statusBar.offSuffix": " · 섬 꺼짐",
+    "statusBar.tooltip": "Agent Island · {helper}{off} · 클릭하여 플로팅 섬 표시 전환",
+    "summary.downloading": "Helper 다운로드 중…",
+    "summary.verifying": "SHA-256 검증 중…",
+    "summary.starting": "Helper 시작 중…",
+    "summary.running": "실행 중",
+    "summary.ready": "준비됨(실행 안 됨)",
+    "summary.stopped": "중지됨",
+    "summary.error": "오류",
+    "summary.unsupported": "현재 플랫폼 미지원",
+    "summary.manifestUnavailable": "검증 목록 사용 불가",
+    "summary.idleManifest": "다운로드 안 됨 · 검증 목록 사용 불가",
+    "summary.idleNone": "다운로드 안 됨",
+    "summary.idleNotRunning": "실행 안 됨",
+    "notify.agentFailedTitle": "Agent 실패: {title}",
+    "notify.agentFailedBody": "작업이 완료되지 않았습니다. Agent Island를 클릭해 자세히 보세요.",
+    "notify.agentDoneTitle": "Agent 완료: {title}",
+    "notify.agentDoneBody": "작업이 완료되었습니다. Agent Island를 클릭해 자세히 보세요.",
+    "notify.agentBlockedTitle": "Agent 확인 필요: {title}",
+    "notify.agentWaitingTitle": "Agent 입력 대기 중: {title}",
+    "notify.agentAttentionBody": "Agent Island를 클릭해 해당 터미널로 이동하세요.",
+    "notify.botName": 'Orca Bot "{name}"',
+    "notify.botFallback": "Orca Bot",
+    "notify.botNeedsYouTitle": "{bot} 확인 필요{number}",
+    "notify.botNeedsYouBody": "확인이 필요한 항목이 있습니다. Agent Island를 클릭해 확인하세요.",
+    "command.toggleOff": "Agent Island 플로팅 섬이 꺼졌습니다(상태 표시줄과 콘솔은 계속 사용 가능).",
+    "command.toggleOn": "Agent Island 플로팅 섬이 켜졌습니다.",
+    "command.toggleOnDegraded": "Agent Island가 켜졌지만 데스크톱 플로팅 섬이 실행되지 않았습니다: {summary}",
+    "command.helperRestarted": "데스크톱 플로팅 섬 Helper가 재시작되었습니다.",
+    "command.helperNotStarted": "Helper가 시작되지 않았습니다: {detail}",
+    "command.refreshed": "Agent Island 새로고침됨: 확인 필요 {needsYou}, 실행 중 {working}, 완료 미확인 {unreadDone}, 항목 {total}.",
+    "command.consoleNotFound": "로드된 Agent Island 플러그인 key를 찾을 수 없습니다. 오른쪽 사이드바의 Agent Island 아이콘을 클릭해 콘솔을 여세요.",
+    "command.consoleOpened": "오른쪽 사이드바에서 Agent Island 콘솔을 열었습니다.",
+    "command.consoleOpenFailed": "콘솔을 자동으로 열 수 없습니다({detail}). 오른쪽 사이드바의 Agent Island 아이콘을 클릭하세요.",
+    "error.actionFailed": "작업 실패: {detail}",
+    "error.jumpFailed": "이동 실패: {detail}",
+    "error.itemNotFound": "항목이 존재하지 않거나 이미 종료되었습니다.",
+    "error.noTarget": "이 항목에는 이동할 대상이 없습니다.",
+    "error.missingVisible": "visible 매개변수가 없습니다.",
+    "error.invalidParams": "매개변수 형식이 유효하지 않습니다.",
+    "error.idRequired": "id는 비어 있지 않은 문자열이어야 합니다.",
+    "error.allBoolean": "all은 불리언이어야 합니다.",
+    "error.missingItemId": "항목 id가 없습니다.",
+    "error.invalidThemeInput": "invalid_input: 매개변수 형식이 유효하지 않습니다.",
+    "error.invalidThemeMode": "invalid_input: mode는 light 또는 dark여야 합니다.",
+    "error.helperStartFailed": "Helper가 시작되지 않았습니다. 아래 상태와 오류 안내를 확인하세요.",
+    "error.helperNotStarted": "Helper가 시작되지 않았습니다. 아래 상태와 오류 안내를 확인하세요.",
+    "error.degradedReason": "데스크톱 플로팅 섬 Helper가 실행 중이 아닙니다({summary}). 상태 표시줄, 콘솔 및 시스템 알림은 계속 작동합니다.",
+    "error.degradedWithError": "{title}: {message}",
+    "settingsError.invalid": "설정 매개변수 형식이 유효하지 않습니다.",
+    "settingsError.unknown": "알 수 없는 설정 항목: {key}",
+    "settingsError.visibility": "표시 시점은 when-minimized, when-unfocused 또는 always여야 합니다.",
+    "settingsError.dockEdge": "도킹 가장자리는 left, right, top 또는 bottom이어야 합니다.",
+    "settingsError.boolean": "{key}는 불리언이어야 합니다.",
+    "settingsError.pathString": "helperBinaryPath는 문자열이어야 합니다.",
+    "settingsError.pathTooLong": "Helper 경로가 너무 깁니다.",
+    "settingsError.scale": "플로팅 섬 크기는 0.6에서 1.3 사이여야 합니다.",
+    "settingsError.language": "인터페이스 언어는 en, zh-CN, ko 또는 ja여야 합니다.",
+    "settingsError.empty": "업데이트할 설정 항목이 없습니다."
+  };
+  var JA = {
+    "lang.label": "表示言語",
+    "lang.hint": "コンソール、ステータスバー、デスクトップ通知、フローティング島ヘルパーの表示言語です。デフォルトは簡体中国語です。",
+    "topbar.running": "アイランド実行中",
+    "topbar.degraded": "縮退モード",
+    "topbar.subtitle": "v0.1.1 · プロトコル v{version} · {platform}",
+    "topbar.refresh": "状態を更新",
+    "topbar.refreshing": "更新中…",
+    "notice.dismiss": "通知を閉じる",
+    "banner.text": "デスクトップフローティング島ヘルパーは実行されていません。ステータスバーのカウント、このコンソール、システム通知は引き続き利用できます。",
+    "banner.viewHelper": "ヘルパーを表示",
+    "kpi.working": "実行中",
+    "kpi.workingSub": "タスクを実行中",
+    "kpi.workingSubIdle": "実行中の Agent はありません",
+    "kpi.needsYou": "要確認",
+    "kpi.needsYouSub": "要確認 {blocked} · 待機 {waiting}",
+    "kpi.done": "完了",
+    "kpi.unreadSub": "うち未読 {count} 件",
+    "kpi.allSeen": "すべて確認済み",
+    "kpi.failed": "失敗",
+    "kpi.failedHint": "失敗の原因を確認してください",
+    "kpi.failedNone": "失敗はありません",
+    "item.untitled": "無題のタスク",
+    "item.unread": "未読",
+    "item.tokens": "{count} tokens",
+    "item.messages": "{count} 件のメッセージ",
+    "item.jump": "移動",
+    "item.markRead": "既読にする",
+    "group.attention": "対応が必要",
+    "group.working": "実行中",
+    "group.finished": "完了と失敗",
+    "items.empty": "島は静かです：実行中・要確認・完了済みの Agent / Bot 項目はありません。",
+    "items.title": "リアルタイム概要",
+    "items.subtitle": "{total} 件",
+    "items.subtitleBot": " · Orca Bot 含む",
+    "items.dismissAll": "すべて既読にする（{count}）",
+    "settings.title": "フローティング島の制御",
+    "settings.on": "オン",
+    "settings.off": "オフ",
+    "settings.enableIsland": "フローティング島を有効化",
+    "settings.enableIslandHintOn": "マスタースイッチはオンです。ヘルパー実行中は表示タイミングに従って自動で表示・非表示になります。",
+    "settings.enableIslandHintOff": "オフ：デスクトップのフローティングウィンドウを表示しません。ステータスバー、コンソール、システム通知は引き続き利用できます。",
+    "settings.visibility": "表示タイミング",
+    "settings.visibilityHint.when-minimized": "Orca ウィンドウが最小化または隠れているときのみフローティング島を表示します。",
+    "settings.visibilityHint.when-unfocused": "Orca が画面上にあるがフォーカスを失ったときにフローティング島を表示します。",
+    "settings.visibilityHint.always": "Orca が前面かどうかに関係なく常にフローティング島を表示します。",
+    "settings.dock": "ドッキング位置",
+    "settings.dockHint.left": "フローティング島は画面の左端に吸着します。",
+    "settings.dockHint.right": "フローティング島は画面の右端に吸着します。",
+    "settings.dockHint.top": "フローティング島は画面上部中央に吸着します。",
+    "settings.dockHint.bottom": "フローティング島は画面下部中央に吸着します。",
+    "settings.dockHint.custom": "現在はカスタムドラッグ位置（{x}, {y}）です。ドッキング端を選ぶか中央にリセットすると再び吸着します。",
+    "settings.resetPosition": "中央にリセット",
+    "settings.scale": "フローティング島のサイズ",
+    "settings.scaleHint": "デスクトップフローティング島の表示サイズを調整します（60%–130%、デフォルト 80%）。ドラッグで即時反映されます。",
+    "settings.reset": "リセット",
+    "settings.botMonitor": "Orca Bot モニタリング",
+    "settings.notifications": "システム通知",
+    "settings.notificationsHintOn": "Agent の完了・失敗・要確認、または Bot の確認待ちのときにシステム通知を送ります。",
+    "settings.notificationsHintOff": "オフ：システム通知は送信されません。",
+    "visibility.when-minimized": "Orca 最小化時のみ",
+    "visibility.when-unfocused": "Orca のフォーカス喪失時",
+    "visibility.always": "常に表示",
+    "dock.left": "左",
+    "dock.right": "右",
+    "dock.top": "上",
+    "dock.bottom": "下",
+    "state.working": "実行中",
+    "state.blocked": "要確認",
+    "state.waiting": "待機中",
+    "state.done": "完了",
+    "state.failed": "失敗",
+    "phase.idle": "未ダウンロード",
+    "phase.downloading": "ダウンロード中",
+    "phase.verifying": "検証中",
+    "phase.ready": "準備完了",
+    "phase.starting": "起動中",
+    "phase.running": "実行中",
+    "phase.stopped": "停止",
+    "phase.error": "エラー",
+    "helper.title": "デスクトップフローティング島ヘルパー",
+    "helper.running": "実行中",
+    "helper.notRunning": "停止中",
+    "helper.platform": "プラットフォーム",
+    "helper.version": "バージョン",
+    "helper.source": "ソース",
+    "helper.processState": "プロセス状態",
+    "helper.executable": "実行ファイル",
+    "helper.manifest": "内蔵 SHA-256 マニフェスト",
+    "helper.unsupportedSuffix": "（未対応）",
+    "helper.manifestUnavailable": "利用不可 — 内蔵 SHA-256 マニフェストが空または不正です",
+    "helper.manifestWarningStrong": "内蔵 SHA-256 検証マニフェストを利用できません：",
+    "helper.manifestWarningText": "このバージョンに内蔵された SHA-256 検証マニフェストは空または不正です。「フローティング島をダウンロードして有効化」をクリックすると明確に警告してダウンロードを拒否し、未検証のファイルをダウンロード・実行することは決してありません。リリースマニフェストを確認するか、下にローカルでビルドしたヘルパーのパスを入力してデバッグしてください。",
+    "helper.downloadWithCustom": "フローティング島を有効化",
+    "helper.download": "フローティング島をダウンロードして有効化",
+    "helper.downloading": "ダウンロード中…",
+    "helper.verifying": "SHA-256 を検証中…",
+    "helper.starting": "起動中…",
+    "helper.processing": "処理中…",
+    "helper.restart": "ヘルパーを再起動",
+    "helper.redetect": "再検出 / ヘルパーを起動",
+    "helper.pathLabel": "カスタム Helper パス（詳細設定）",
+    "helper.pathPlaceholder": "例：C:\\Tools\\orca-agent-island-helper.exe または /usr/local/bin/orca-agent-island-helper",
+    "helper.savePath": "パスを保存",
+    "helper.clear": "クリア",
+    "helper.pathHint": "値がある場合はその実行ファイルを直接使用し、ダウンロードと SHA-256 検証をスキップします（ローカルで自作ビルドしたデバッグ専用）。空欄にすると検証済みのキャッシュ版を使用します。",
+    "helper.pathDirty": " 未保存の変更があります。",
+    "helper.degradedStrong": "縮退モードの説明：",
+    "helper.degradedText": "Helper はデスクトップのフローティングウィンドウを描画します。実行されていなくても Agent Island はステータスバーのカウント、このコンソール、システム通知で動作します。リストの項目をクリックすると対応するターミナル、ワークスペース、Bot チャットへ移動します。",
+    "helper.unsignedStepsTitle": "未署名バイナリの許可手順",
+    "platform.unsupported": "未対応のプラットフォーム",
+    "source.custom": "カスタムパス",
+    "source.cache": "キャッシュ版（検証済み）",
+    "source.none": "まだ準備されていません",
+    "target.terminal": "ターミナルへ移動",
+    "target.workspace": "ワークスペースを開く",
+    "target.botChat": "Bot チャットを開く",
+    "bot.disabled": "オフ：orca bot リストはポーリングされません。",
+    "bot.pollError": "ポーリングエラー：{error}",
+    "bot.lastSuccess": "（前回成功 {time}）",
+    "bot.monitored": "Bot {bots} 件を監視中 · 表示項目 {items} 件",
+    "bot.throttled": "島が非表示で Orca が前面のため、{seconds} 秒に適応的に間引いています",
+    "bot.lastPolled": "前回ポーリング {time}",
+    "bot.neverPolled": "まだポーリングしていません",
+    "elapsed.sec": "{n}秒",
+    "elapsed.minSec": "{m}分{s}秒",
+    "elapsed.min": "{m}分",
+    "elapsed.hourMin": "{h}時間{m}分",
+    "elapsed.hour": "{h}時間",
+    "elapsed.dayHour": "{d}日{h}時間",
+    "elapsed.day": "{d}日",
+    "rel.soon": "まもなく",
+    "rel.inMin": "{n}分後",
+    "rel.inHour": "{n}時間後",
+    "rel.inDay": "{n}日後",
+    "rel.justNow": "たった今",
+    "rel.secAgo": "{n}秒前",
+    "rel.minAgo": "{n}分前",
+    "rel.hourAgo": "{n}時間前",
+    "rel.dayAgo": "{n}日前",
+    "footer.privacy": "Agent Island はデータを収集しません：テレメトリなし、パネルの外部リンクなし、ネットワーク待受ポートなし。Worker はローカルの stdin/stdout NDJSON でのみ Helper と通信します。",
+    "loading.connectTitle": "Agent Island worker に接続できません",
+    "loading.retry": "接続を再試行",
+    "loading.emptyTitle": "状態がありません",
+    "loading.emptyText": "worker はまだ状態を返していません。再試行をクリックしてください。",
+    "loading.title": "Agent Island を読み込み中…",
+    "loading.text": "プラグイン worker から現在の状態を取得しています。",
+    "fatal.noOrcaTitle": "Orca 内でこのコンソールを開いてください",
+    "fatal.noOrcaText": "Agent Island コンソールはサンドボックス保護された Orca パネルで、状態を読み取るには Orca のプラグインシステム経由で読み込む必要があります。",
+    "panel.unknownError": "不明なエラー",
+    "panel.invalidState": "worker が返した状態の形式が不正です。",
+    "panel.requestFailed": "リクエスト失敗：{detail}",
+    "panel.saveSettingsFailed": "設定の保存に失敗しました。",
+    "panel.islandOn": "フローティング島をオンにしました。",
+    "panel.islandOff": "フローティング島をオフにしました（ステータスバーとコンソールは引き続き利用可能）。",
+    "panel.toggleIslandFailed": "フローティング島の切り替えに失敗しました。",
+    "panel.scaleFailed": "フローティング島のサイズ調整に失敗しました。",
+    "panel.scaleReset": "フローティング島のサイズを {percent}% にリセットしました。",
+    "panel.scaleSaveFailed": "フローティング島のサイズ保存に失敗しました。",
+    "panel.positionReset": "ドッキング端の中央にリセットしました。",
+    "panel.positionResetFailed": "フローティング島の位置リセットに失敗しました。",
+    "panel.pathSaved": "カスタム Helper パスを保存しました。",
+    "panel.pathCleared": "カスタム Helper パスをクリアしました。",
+    "panel.pathSaveFailed": "Helper パスの保存に失敗しました。",
+    "panel.pathClearedCache": "カスタム Helper パスをクリアし、キャッシュ版に戻しました。",
+    "panel.pathClearFailed": "Helper パスのクリアに失敗しました。",
+    "panel.helperStarted": "デスクトップフローティング島を起動しました。",
+    "panel.helperStartFailed": "Helper を起動できませんでした。Helper の状態とエラー案内を確認してください。",
+    "panel.helperRestarted": "Helper を起動しました。",
+    "panel.helperRestartFailed": "Helper が起動しませんでした。Helper の状態とエラー案内を確認してください。",
+    "panel.refreshed": "Agent と Bot の状態を更新しました。",
+    "panel.dismissFailed": "未読のクリアに失敗しました。",
+    "panel.jumpPartial": "移動しましたが、一部の手順が完了しませんでした：{detail}",
+    "panel.jumped": "対象の位置へ移動しました。",
+    "panel.jumpFailed": "移動に失敗しました。",
+    "panel.visibilitySet": "表示タイミングを「{label}」に設定しました。",
+    "panel.dockSet": "ドッキング位置を「{label}」に設定しました。",
+    "panel.languageSet": "表示言語を「{label}」に切り替えました。",
+    "panel.botMonitorOn": "Orca Bot モニタリングをオンにしました。",
+    "panel.botMonitorOff": "Orca Bot モニタリングをオフにしました。",
+    "panel.notificationsOn": "システム通知をオンにしました。",
+    "panel.notificationsOff": "システム通知をオフにしました。",
+    "status.degraded": "縮退モード",
+    "statusBar.needsYou": "{count} 要確認",
+    "statusBar.done": "{count} 完了",
+    "statusBar.working": "{count} 実行中",
+    "statusBar.text": "Island · {parts}",
+    "statusBar.running": "アイランド実行中",
+    "statusBar.offSuffix": " · アイランドはオフ",
+    "statusBar.tooltip": "Agent Island · {helper}{off} · クリックでフローティング島の表示を切り替え",
+    "summary.downloading": "Helper をダウンロード中…",
+    "summary.verifying": "SHA-256 を検証中…",
+    "summary.starting": "Helper を起動中…",
+    "summary.running": "実行中",
+    "summary.ready": "準備完了（未起動）",
+    "summary.stopped": "停止",
+    "summary.error": "エラー",
+    "summary.unsupported": "このプラットフォームは未対応",
+    "summary.manifestUnavailable": "検証マニフェスト利用不可",
+    "summary.idleManifest": "未ダウンロード · 検証マニフェスト利用不可",
+    "summary.idleNone": "未ダウンロード",
+    "summary.idleNotRunning": "停止中",
+    "notify.agentFailedTitle": "Agent 失敗：{title}",
+    "notify.agentFailedBody": "タスクは完了しませんでした。Agent Island をクリックして詳細を確認してください。",
+    "notify.agentDoneTitle": "Agent 完了：{title}",
+    "notify.agentDoneBody": "タスクが完了しました。Agent Island をクリックして詳細を確認してください。",
+    "notify.agentBlockedTitle": "Agent の確認が必要：{title}",
+    "notify.agentWaitingTitle": "Agent の入力待ち：{title}",
+    "notify.agentAttentionBody": "Agent Island をクリックして対応するターミナルへ移動してください。",
+    "notify.botName": "Orca Bot「{name}」",
+    "notify.botFallback": "Orca Bot",
+    "notify.botNeedsYouTitle": "{bot}の確認が必要{number}",
+    "notify.botNeedsYouBody": "確認が必要な項目があります。Agent Island をクリックして確認してください。",
+    "command.toggleOff": "Agent Island のフローティング島をオフにしました（ステータスバーとコンソールは引き続き利用可能）。",
+    "command.toggleOn": "Agent Island のフローティング島をオンにしました。",
+    "command.toggleOnDegraded": "Agent Island はオンですが、デスクトップフローティング島が実行されていません：{summary}",
+    "command.helperRestarted": "デスクトップフローティング島 Helper を再起動しました。",
+    "command.helperNotStarted": "Helper が起動しませんでした：{detail}",
+    "command.refreshed": "Agent Island を更新しました：要確認 {needsYou}、実行中 {working}、完了未読 {unreadDone}、{total} 件。",
+    "command.consoleNotFound": "読み込まれた Agent Island プラグイン key が見つかりません。右サイドバーの Agent Island アイコンをクリックしてコンソールを開いてください。",
+    "command.consoleOpened": "右サイドバーで Agent Island コンソールを開きました。",
+    "command.consoleOpenFailed": "コンソールを自動で開けません（{detail}）。右サイドバーの Agent Island アイコンをクリックしてください。",
+    "error.actionFailed": "操作に失敗しました：{detail}",
+    "error.jumpFailed": "移動に失敗しました：{detail}",
+    "error.itemNotFound": "項目が存在しないか、すでに終了しています。",
+    "error.noTarget": "この項目には移動先がありません。",
+    "error.missingVisible": "visible パラメータがありません。",
+    "error.invalidParams": "パラメータの形式が不正です。",
+    "error.idRequired": "id は空でない文字列である必要があります。",
+    "error.allBoolean": "all は真偽値である必要があります。",
+    "error.missingItemId": "項目 id がありません。",
+    "error.invalidThemeInput": "invalid_input: パラメータの形式が不正です。",
+    "error.invalidThemeMode": "invalid_input: mode は light または dark である必要があります。",
+    "error.helperStartFailed": "Helper を起動できませんでした。下の状態とエラー案内を確認してください。",
+    "error.helperNotStarted": "Helper が起動しませんでした。下の状態とエラー案内を確認してください。",
+    "error.degradedReason": "デスクトップフローティング島 Helper が実行されていません（{summary}）。ステータスバー、コンソール、システム通知は引き続き動作します。",
+    "error.degradedWithError": "{title}：{message}",
+    "settingsError.invalid": "設定パラメータの形式が不正です。",
+    "settingsError.unknown": "不明な設定項目：{key}",
+    "settingsError.visibility": "表示タイミングは when-minimized、when-unfocused、always のいずれかである必要があります。",
+    "settingsError.dockEdge": "ドッキング端は left、right、top、bottom のいずれかである必要があります。",
+    "settingsError.boolean": "{key} は真偽値である必要があります。",
+    "settingsError.pathString": "helperBinaryPath は文字列である必要があります。",
+    "settingsError.pathTooLong": "Helper パスが長すぎます。",
+    "settingsError.scale": "フローティング島のサイズは 0.6 から 1.3 の間である必要があります。",
+    "settingsError.language": "表示言語は en、zh-CN、ko、ja のいずれかである必要があります。",
+    "settingsError.empty": "更新する設定項目がありません。"
+  };
+  var MESSAGES = {
+    en: EN,
+    "zh-CN": ZH_CN,
+    ko: KO,
+    ja: JA
+  };
+  function normalizeLanguage(value) {
+    return typeof value === "string" && UI_LANGUAGES.includes(value) ? value : "zh-CN";
+  }
+  function languageLabel(language) {
+    return LANGUAGE_LABELS[normalizeLanguage(language)];
+  }
+  function t(language, key, vars) {
+    const lang = normalizeLanguage(language);
+    const template = MESSAGES[lang]?.[key] ?? ZH_CN[key] ?? key;
+    if (!vars) return template;
+    return template.replace(/\{(\w+)\}/g, (match, name) => {
+      if (!Object.prototype.hasOwnProperty.call(vars, name)) return match;
+      const value = vars[name];
+      return value === null || value === void 0 ? "" : String(value);
+    });
+  }
+  function helperSummary(status, language) {
+    const lang = normalizeLanguage(language);
+    if (lang === "zh-CN") return status.summary;
+    switch (status.phase) {
+      case "downloading":
+        return t(lang, "summary.downloading");
+      case "verifying":
+        return t(lang, "summary.verifying");
+      case "starting":
+        return t(lang, "summary.starting");
+      case "running":
+        return t(lang, "summary.running");
+      case "ready":
+        return t(lang, "summary.ready");
+      case "stopped":
+        return t(lang, "summary.stopped");
+      case "error":
+        if (!status.supported) return t(lang, "summary.unsupported");
+        if (status.lastError?.code === "manifest_placeholder") {
+          return t(lang, "summary.manifestUnavailable");
+        }
+        return t(lang, "summary.error");
+      case "idle":
+      default:
+        if (!status.manifestReady && !status.customPath.trim()) {
+          return t(lang, "summary.idleManifest");
+        }
+        return status.source === "none" ? t(lang, "summary.idleNone") : t(lang, "summary.idleNotRunning");
+    }
+  }
+  function formatElapsedIn(ms, language) {
+    const lang = normalizeLanguage(language);
+    const total = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1e3)) : 0;
+    if (total < 60) return t(lang, "elapsed.sec", { n: total });
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    if (minutes < 60) {
+      return seconds > 0 ? t(lang, "elapsed.minSec", { m: minutes, s: seconds }) : t(lang, "elapsed.min", { m: minutes });
+    }
+    const hours = Math.floor(minutes / 60);
+    const remMinutes = minutes % 60;
+    if (hours < 24) {
+      return remMinutes > 0 ? t(lang, "elapsed.hourMin", { h: hours, m: remMinutes }) : t(lang, "elapsed.hour", { h: hours });
+    }
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours > 0 ? t(lang, "elapsed.dayHour", { d: days, h: remHours }) : t(lang, "elapsed.day", { d: days });
+  }
+  function formatRelativeTimeIn(ts, now, fallback = "—", language = "zh-CN") {
+    if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return fallback;
+    const lang = normalizeLanguage(language);
+    const diff = now - ts;
+    if (diff < 0) {
+      const future = Math.abs(diff);
+      if (future < 6e4) return t(lang, "rel.soon");
+      if (future < 36e5) return t(lang, "rel.inMin", { n: Math.floor(future / 6e4) });
+      if (future < 864e5) return t(lang, "rel.inHour", { n: Math.floor(future / 36e5) });
+      return t(lang, "rel.inDay", { n: Math.floor(future / 864e5) });
+    }
+    if (diff < 1e4) return t(lang, "rel.justNow");
+    if (diff < 6e4) return t(lang, "rel.secAgo", { n: Math.floor(diff / 1e3) });
+    if (diff < 36e5) return t(lang, "rel.minAgo", { n: Math.floor(diff / 6e4) });
+    if (diff < 864e5) return t(lang, "rel.hourAgo", { n: Math.floor(diff / 36e5) });
+    return t(lang, "rel.dayAgo", { n: Math.floor(diff / 864e5) });
+  }
+  function botHintIn(bot, now, language) {
+    const lang = normalizeLanguage(language);
+    const escape = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    if (!bot.enabled) return t(lang, "bot.disabled");
+    if (bot.lastError) {
+      const relative = bot.lastPolledAt ? t(lang, "bot.lastSuccess", {
+        time: `<span data-relative-ts="${escape(bot.lastPolledAt)}">${escape(
+          formatRelativeTimeIn(bot.lastPolledAt, now, "—", lang)
+        )}</span>`
+      }) : "";
+      return t(lang, "bot.pollError", { error: escape(bot.lastError) }) + relative;
+    }
+    const parts = [];
+    parts.push(t(lang, "bot.monitored", { bots: escape(bot.bots), items: escape(bot.items) }));
+    if (bot.throttled) {
+      const seconds = Math.max(1, Math.round(bot.pollIntervalMs / 1e3));
+      parts.push(t(lang, "bot.throttled", { seconds }));
+    }
+    if (bot.lastPolledAt !== null) {
+      parts.push(
+        t(lang, "bot.lastPolled", {
+          time: `<span data-relative-ts="${escape(bot.lastPolledAt)}">${escape(
+            formatRelativeTimeIn(bot.lastPolledAt, now, "—", lang)
+          )}</span>`
+        })
+      );
+    } else {
+      parts.push(t(lang, "bot.neverPolled"));
+    }
+    return parts.join(" · ");
+  }
+  function stateLabelIn(state, language) {
+    const lang = normalizeLanguage(language);
+    switch (state) {
+      case "working":
+        return t(lang, "state.working");
+      case "blocked":
+        return t(lang, "state.blocked");
+      case "waiting":
+        return t(lang, "state.waiting");
+      case "done":
+        return t(lang, "state.done");
+      case "failed":
+        return t(lang, "state.failed");
+      default:
+        return state;
+    }
+  }
+  function phaseLabelIn(phase, language) {
+    const lang = normalizeLanguage(language);
+    switch (phase) {
+      case "idle":
+        return t(lang, "phase.idle");
+      case "downloading":
+        return t(lang, "phase.downloading");
+      case "verifying":
+        return t(lang, "phase.verifying");
+      case "ready":
+        return t(lang, "phase.ready");
+      case "starting":
+        return t(lang, "phase.starting");
+      case "running":
+        return t(lang, "phase.running");
+      case "stopped":
+        return t(lang, "phase.stopped");
+      case "error":
+        return t(lang, "phase.error");
+      default:
+        return phase;
+    }
+  }
+  function visibilityLabelIn(mode, language) {
+    const lang = normalizeLanguage(language);
+    switch (mode) {
+      case "when-minimized":
+        return t(lang, "visibility.when-minimized");
+      case "when-unfocused":
+        return t(lang, "visibility.when-unfocused");
+      case "always":
+        return t(lang, "visibility.always");
+      default:
+        return mode;
+    }
+  }
+  function dockLabelIn(edge, language) {
+    const lang = normalizeLanguage(language);
+    switch (edge) {
+      case "left":
+        return t(lang, "dock.left");
+      case "right":
+        return t(lang, "dock.right");
+      case "top":
+        return t(lang, "dock.top");
+      case "bottom":
+        return t(lang, "dock.bottom");
+      default:
+        return edge;
+    }
+  }
+  function platformLabelIn(platform, language) {
+    switch (platform) {
+      case "win32-x64":
+        return "Windows x64";
+      case "darwin-arm64":
+        return "macOS Apple Silicon (arm64)";
+      case "darwin-x64":
+        return "macOS Intel (x64)";
+      default:
+        return t(language, "platform.unsupported");
+    }
+  }
+  function sourceLabelIn(source, language) {
+    const lang = normalizeLanguage(language);
+    switch (source) {
+      case "custom":
+        return t(lang, "source.custom");
+      case "cache":
+        return t(lang, "source.cache");
+      default:
+        return t(lang, "source.none");
+    }
+  }
+  function targetLabelIn(item, language) {
+    const target = item.target;
+    if (!target) return "";
+    if (target.type === "terminal") return t(language, "target.terminal");
+    if (target.type === "workspace") return t(language, "target.workspace");
+    return t(language, "target.botChat");
+  }
+
   // src/panel/format.ts
   function escapeHtml(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
-  function formatElapsed(ms) {
-    const total = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1e3)) : 0;
-    if (total < 60) return `${total} 秒`;
-    const minutes = Math.floor(total / 60);
-    const seconds = total % 60;
-    if (minutes < 60) return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分钟`;
-    const hours = Math.floor(minutes / 60);
-    const remMinutes = minutes % 60;
-    if (hours < 24) return remMinutes > 0 ? `${hours} 小时 ${remMinutes} 分` : `${hours} 小时`;
-    const days = Math.floor(hours / 24);
-    const remHours = hours % 24;
-    return remHours > 0 ? `${days} 天 ${remHours} 小时` : `${days} 天`;
+  function formatElapsed(ms, language = "zh-CN") {
+    return formatElapsedIn(ms, language);
   }
   function formatTokens(tokens) {
     if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return "—";
@@ -1307,31 +2532,12 @@ select {
     const m = n / 1e6;
     return `${m >= 100 ? Math.round(m) : m.toFixed(2).replace(/\.?0+$/, "")}M`;
   }
-  function formatRelativeTime(ts, now, fallback = "—") {
-    if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return fallback;
-    const diff = now - ts;
-    if (diff < 0) {
-      const future = Math.abs(diff);
-      if (future < 6e4) return "即将";
-      if (future < 36e5) return `${Math.floor(future / 6e4)} 分钟后`;
-      if (future < 864e5) return `${Math.floor(future / 36e5)} 小时后`;
-      return `${Math.floor(future / 864e5)} 天后`;
-    }
-    if (diff < 1e4) return "刚刚";
-    if (diff < 6e4) return `${Math.floor(diff / 1e3)} 秒前`;
-    if (diff < 36e5) return `${Math.floor(diff / 6e4)} 分钟前`;
-    if (diff < 864e5) return `${Math.floor(diff / 36e5)} 小时前`;
-    return `${Math.floor(diff / 864e5)} 天前`;
+  function formatRelativeTime(ts, now, fallback = "—", language = "zh-CN") {
+    return formatRelativeTimeIn(ts, now, fallback, language);
   }
-  var STATE_LABELS = {
-    working: "运行中",
-    blocked: "待确认",
-    waiting: "等待中",
-    done: "完工",
-    failed: "失败"
-  };
-  function stateLabel(state) {
-    return STATE_LABELS[state] ?? state;
+  function stateLabel(state, language = "zh-CN") {
+    const label = stateLabelIn(state, language);
+    return label || state;
   }
   function stateTone(state) {
     switch (state) {
@@ -1349,18 +2555,9 @@ select {
         return "neutral";
     }
   }
-  var PHASE_LABELS = {
-    idle: "未下载",
-    downloading: "下载中",
-    verifying: "校验中",
-    ready: "已就绪",
-    starting: "启动中",
-    running: "运行中",
-    stopped: "已停止",
-    error: "错误"
-  };
-  function phaseLabel(phase) {
-    return PHASE_LABELS[phase] ?? phase;
+  function phaseLabel(phase, language = "zh-CN") {
+    const label = phaseLabelIn(phase, language);
+    return label || phase;
   }
   function phaseTone(phase) {
     switch (phase) {
@@ -1388,69 +2585,26 @@ select {
     const pct = Math.max(60, Math.min(130, Math.round(numeric)));
     return Math.round(pct) / 100;
   }
-  var VISIBILITY_LABELS = {
-    "when-minimized": "仅 Orca 最小化时",
-    "when-unfocused": "Orca 失去焦点时",
-    always: "始终显示"
-  };
-  var DOCK_LABELS = {
-    left: "左侧",
-    right: "右侧",
-    top: "顶部",
-    bottom: "底部"
-  };
-  function platformLabel(platform) {
-    switch (platform) {
-      case "win32-x64":
-        return "Windows x64";
-      case "darwin-arm64":
-        return "macOS Apple Silicon (arm64)";
-      case "darwin-x64":
-        return "macOS Intel (x64)";
-      default:
-        return "不支持的平台";
-    }
+  function visibilityLabel(mode, language = "zh-CN") {
+    return visibilityLabelIn(mode, language) || mode;
   }
-  function sourceLabel(source) {
-    switch (source) {
-      case "custom":
-        return "自定义路径";
-      case "cache":
-        return "缓存版本（已校验）";
-      default:
-        return "尚未就绪";
-    }
+  function dockLabel(edge, language = "zh-CN") {
+    return dockLabelIn(edge, language) || edge;
   }
-  function targetLabel(item) {
-    const target = item.target;
-    if (!target) return "";
-    if (target.type === "terminal") return "跳转到终端";
-    if (target.type === "workspace") return "打开工作区";
-    return "打开 Bot 会话";
+  function platformLabel(platform, language = "zh-CN") {
+    return platformLabelIn(platform, language);
+  }
+  function sourceLabel(source, language = "zh-CN") {
+    return sourceLabelIn(source, language);
+  }
+  function targetLabel(item, language = "zh-CN") {
+    return targetLabelIn(item, language);
   }
   function isUnreadFinished(item) {
     return item.unread && (item.state === "done" || item.state === "failed");
   }
-  function botHint(bot, now) {
-    if (!bot.enabled) return "已关闭：不会轮询 orca bot 列表。";
-    if (bot.lastError) {
-      const relative = bot.lastPolledAt ? `（上次成功 <span data-relative-ts="${escapeHtml(bot.lastPolledAt)}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>）` : "";
-      return `轮询异常：${escapeHtml(bot.lastError)}${relative}`;
-    }
-    const parts = [];
-    parts.push(`已监控 ${escapeHtml(bot.bots)} 个 Bot · ${escapeHtml(bot.items)} 条可见事项`);
-    if (bot.throttled) {
-      const seconds = Math.max(1, Math.round(bot.pollIntervalMs / 1e3));
-      parts.push(`悬浮岛隐藏且 Orca 在前台：已自适应降频至 ${escapeHtml(seconds)} 秒`);
-    }
-    if (bot.lastPolledAt !== null) {
-      parts.push(
-        `上次轮询 <span data-relative-ts="${escapeHtml(bot.lastPolledAt)}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>`
-      );
-    } else {
-      parts.push("尚未轮询");
-    }
-    return parts.join(" · ");
+  function botHint(bot, now, language = "zh-CN") {
+    return botHintIn(bot, now, language);
   }
   function currentElapsed(item, generatedAt, now) {
     if (item.state === "done" || item.state === "failed") return Math.max(0, item.elapsedMs);
@@ -1796,6 +2950,14 @@ select {
 
   // src/panel/render.ts
   var EMPTY_PENDING = /* @__PURE__ */ new Set();
+  function languageOf(state) {
+    return normalizeLanguage(state.settings?.language);
+  }
+  function languageOptionsHtml(selected) {
+    return UI_LANGUAGES.map(
+      (code) => `<option value="${escapeHtml(code)}"${selected === code ? " selected" : ""}>${escapeHtml(languageLabel(code))}</option>`
+    ).join("");
+  }
   function renderAgentBrandSvg(agent, _bgStyle) {
     const key = resolveAgentBrandKey(agent);
     if (!key) return null;
@@ -1826,14 +2988,14 @@ select {
     const paths = ICON_PATHS[name] ?? ICON_PATHS.info;
     return `<span class="icon" aria-hidden="true"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`;
   }
-  function visibilityHint(mode) {
+  function visibilityHint(mode, language) {
     switch (mode) {
       case "when-minimized":
-        return "仅当 Orca 窗口最小化或被遮挡时显示悬浮岛。";
+        return t(language, "settings.visibilityHint.when-minimized");
       case "when-unfocused":
-        return "Orca 仍在屏幕上但失去焦点时显示悬浮岛。";
+        return t(language, "settings.visibilityHint.when-unfocused");
       case "always":
-        return "无论 Orca 是否在前台都显示悬浮岛。";
+        return t(language, "settings.visibilityHint.always");
     }
   }
   function initialOf(value) {
@@ -1871,101 +3033,112 @@ select {
     const label = item.botName || item.agent || item.title || "?";
     return `<span class="item-avatar item-avatar-initial" aria-hidden="true"${bgStyle}>${escapeHtml(initialOf(label))}</span>`;
   }
-  function dockHint(edge, custom) {
+  function dockHint(edge, custom, language) {
     if (custom) {
-      return `当前为自定义拖拽位置（${Math.round(custom.x)}, ${Math.round(custom.y)}）；选择停靠边缘或将位置重置为居中会恢复吸附。`;
+      return t(language, "settings.dockHint.custom", {
+        x: Math.round(custom.x),
+        y: Math.round(custom.y)
+      });
     }
     switch (edge) {
       case "left":
-        return "悬浮岛吸附在屏幕左边缘。";
+        return t(language, "settings.dockHint.left");
       case "right":
-        return "悬浮岛吸附在屏幕右边缘。";
+        return t(language, "settings.dockHint.right");
       case "top":
-        return "悬浮岛吸附在屏幕顶部居中位置。";
+        return t(language, "settings.dockHint.top");
       case "bottom":
-        return "悬浮岛吸附在屏幕底部居中位置。";
+        return t(language, "settings.dockHint.bottom");
     }
   }
   function renderTopbar(state, pending2 = EMPTY_PENDING) {
     const h = state.helper;
+    const language = languageOf(state);
     const busy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
     const pillTone = h.running ? "success" : busy ? "accent" : "warning";
-    const pillText = h.running ? "悬浮岛运行中" : busy ? phaseLabel(h.phase) : "降级模式";
+    const pillText = h.running ? t(language, "topbar.running") : busy ? phaseLabel(h.phase, language) : t(language, "topbar.degraded");
+    const subtitle = t(language, "topbar.subtitle", {
+      version: state.protocolVersion,
+      platform: platformLabel(state.platform, language)
+    });
     return `<header class="topbar">
     <div class="brand">
       <div class="brand-mark">${icon("island", 17)}</div>
       <div class="brand-text">
         <span class="brand-title">Agent Island</span>
-        <span class="brand-sub">v0.1.1 · 协议 v${escapeHtml(state.protocolVersion)} · ${escapeHtml(platformLabel(state.platform))}</span>
+        <span class="brand-sub">${escapeHtml(subtitle)}</span>
       </div>
     </div>
     <div class="topbar-spacer"></div>
     <div class="topbar-actions">
+      <select class="select lang-select" id="topbar-language" data-setting="language" aria-label="${escapeHtml(t(language, "lang.label"))}">${languageOptionsHtml(language)}</select>
       <span class="pill" data-tone="${pillTone}"><span class="pill-dot"></span>${escapeHtml(pillText)}</span>
-      <button class="btn btn-sm" data-action="refresh" ${pending2.has("refresh") ? "disabled" : ""}>${icon("refresh", 13)}${pending2.has("refresh") ? "刷新中…" : "刷新状态"}</button>
+      <button class="btn btn-sm" data-action="refresh" ${pending2.has("refresh") ? "disabled" : ""}>${icon("refresh", 13)}${pending2.has("refresh") ? t(language, "topbar.refreshing") : t(language, "topbar.refresh")}</button>
     </div>
   </header>`;
   }
-  function renderNotice(notice2 = null) {
+  function renderNotice(notice2 = null, language = DEFAULT_UI_LANGUAGE) {
     if (!notice2) return "";
     const tone = notice2.tone;
     const iconName = tone === "danger" || tone === "warning" ? "alert" : tone === "success" ? "check" : "info";
     return `<div class="notice" data-tone="${tone}" role="status">
     <span class="notice-icon">${icon(iconName, 14)}</span>
     <div class="notice-body">${escapeHtml(notice2.text)}</div>
-    <button class="notice-close" type="button" data-action="dismiss-notice" aria-label="关闭提示">${icon("close", 13)}</button>
+    <button class="notice-close" type="button" data-action="dismiss-notice" aria-label="${escapeHtml(t(language, "notice.dismiss"))}">${icon("close", 13)}</button>
   </div>`;
   }
-  function renderBanner() {
+  function renderBanner(language = DEFAULT_UI_LANGUAGE) {
     return `<div class="banner" data-tone="warning" role="status">
     <span class="banner-icon">${icon("alert", 15)}</span>
-    <div class="banner-body"><span class="banner-title">降级模式</span> <span class="banner-text">桌面悬浮岛 Helper 未运行；状态栏计数、本控制台与系统通知仍然可用。</span></div>
-    <button class="btn btn-sm btn-ghost" type="button" data-action="focus-helper">查看 Helper</button>
+    <div class="banner-body"><span class="banner-title">${escapeHtml(t(language, "topbar.degraded"))}</span> <span class="banner-text">${escapeHtml(t(language, "banner.text"))}</span></div>
+    <button class="btn btn-sm btn-ghost" type="button" data-action="focus-helper">${escapeHtml(t(language, "banner.viewHelper"))}</button>
   </div>`;
   }
   function renderKpis(state) {
     const { counts, items } = state;
+    const language = languageOf(state);
     const doneUnread = items.filter((item) => item.state === "done" && item.unread).length;
     const failedUnread = items.filter((item) => item.state === "failed" && item.unread).length;
     const kpis = [
       {
-        label: "运行中",
+        label: t(language, "kpi.working"),
         value: counts.working,
-        sub: counts.working > 0 ? "正在执行任务" : "暂无运行中的 Agent",
+        sub: counts.working > 0 ? t(language, "kpi.workingSub") : t(language, "kpi.workingSubIdle"),
         tone: "accent"
       },
       {
-        label: "待确认",
+        label: t(language, "kpi.needsYou"),
         value: counts.needsYou,
-        sub: `待确认 ${counts.blocked} · 等待 ${counts.waiting}`,
+        sub: t(language, "kpi.needsYouSub", { blocked: counts.blocked, waiting: counts.waiting }),
         tone: "warning"
       },
       {
-        label: "完工",
+        label: t(language, "kpi.done"),
         value: counts.done,
-        sub: doneUnread > 0 ? `其中 ${doneUnread} 条未读` : "均已查看",
+        sub: doneUnread > 0 ? t(language, "kpi.unreadSub", { count: doneUnread }) : t(language, "kpi.allSeen"),
         tone: "success"
       },
       {
-        label: "失败",
+        label: t(language, "kpi.failed"),
         value: counts.failed,
-        sub: failedUnread > 0 ? `其中 ${failedUnread} 条未读` : counts.failed > 0 ? "请查看失败原因" : "暂无失败",
+        sub: failedUnread > 0 ? t(language, "kpi.unreadSub", { count: failedUnread }) : counts.failed > 0 ? t(language, "kpi.failedHint") : t(language, "kpi.failedNone"),
         tone: "danger"
       }
     ];
     return `<div class="kpi-grid">${kpis.map(
       (kpi) => `<div class="kpi" data-tone="${kpi.tone}">
-        <div class="kpi-head"><span class="kpi-dot"></span>${kpi.label}</div>
+        <div class="kpi-head"><span class="kpi-dot"></span>${escapeHtml(kpi.label)}</div>
         <div class="kpi-value">${escapeHtml(kpi.value)}</div>
         <div class="kpi-sub">${escapeHtml(kpi.sub)}</div>
       </div>`
     ).join("")}</div>`;
   }
   function renderItem(item, state) {
+    const language = languageOf(state);
     const tone = stateTone(item.state);
     const unread = isUnreadFinished(item);
     const clickable = Boolean(item.target);
-    const jumpLabel = targetLabel(item);
+    const jumpLabel = targetLabel(item, language);
     const subParts = [];
     if (item.workspaceName) subParts.push(item.workspaceName);
     if (item.agent) subParts.push(item.agent);
@@ -1978,43 +3151,44 @@ select {
     <span class="item-dot" data-tone="${tone}" aria-hidden="true"></span>
     <div class="item-main">
       <div class="item-title-row">
-        <span class="item-title">${escapeHtml(item.title || "未命名任务")}</span>
-        <span class="badge" data-tone="${tone}">${escapeHtml(stateLabel(item.state))}</span>
+        <span class="item-title">${escapeHtml(item.title || t(language, "item.untitled"))}</span>
+        <span class="badge" data-tone="${tone}">${escapeHtml(stateLabel(item.state, language))}</span>
         ${item.kind === "bot" ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ""}</span>` : ""}
-        ${unread ? '<span class="badge" data-tone="success">未读</span>' : ""}
+        ${unread ? `<span class="badge" data-tone="success">${escapeHtml(t(language, "item.unread"))}</span>` : ""}
       </div>
       ${sub ? `<div class="item-sub">${escapeHtml(sub)}</div>` : ""}
       ${showQuestion ? `<div class="item-question">${escapeHtml(item.question ?? "")}</div>` : ""}
       <div class="item-meta">
-        <span>${icon("clock", 12)} <span data-elapsed-id="${escapeHtml(item.id)}">${escapeHtml(formatElapsed(item.elapsedMs))}</span></span>
-        ${item.tokens !== void 0 ? `<span>${escapeHtml(formatTokens(item.tokens))} tokens</span>` : ""}
-        ${item.messageCount !== void 0 ? `<span>${escapeHtml(item.messageCount)} 条消息</span>` : ""}
+        <span>${icon("clock", 12)} <span data-elapsed-id="${escapeHtml(item.id)}">${escapeHtml(formatElapsed(item.elapsedMs, language))}</span></span>
+        ${item.tokens !== void 0 ? `<span>${escapeHtml(t(language, "item.tokens", { count: formatTokens(item.tokens) }))}</span>` : ""}
+        ${item.messageCount !== void 0 ? `<span>${escapeHtml(t(language, "item.messages", { count: item.messageCount }))}</span>` : ""}
         ${item.itemNumber !== void 0 ? `<span>#${escapeHtml(item.itemNumber)}</span>` : ""}
       </div>
     </div>
     <div class="item-actions">
-      ${clickable ? `<button class="btn btn-sm" type="button" data-action="jump" data-id="${escapeHtml(item.id)}">${icon(jumpIcon, 12)}${escapeHtml(jumpLabel || "跳转")}</button>` : ""}
-      ${unread ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss" data-id="${escapeHtml(item.id)}">标为已读</button>` : ""}
+      ${clickable ? `<button class="btn btn-sm" type="button" data-action="jump" data-id="${escapeHtml(item.id)}">${icon(jumpIcon, 12)}${escapeHtml(jumpLabel || t(language, "item.jump"))}</button>` : ""}
+      ${unread ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss" data-id="${escapeHtml(item.id)}">${escapeHtml(t(language, "item.markRead"))}</button>` : ""}
     </div>
   </div>`;
   }
   function panelItemGroups(state) {
+    const language = languageOf(state);
     return [
       {
         key: "attention",
-        title: "需要你处理",
+        title: t(language, "group.attention"),
         tone: "warning",
         items: state.items.filter((item) => item.state === "blocked" || item.state === "waiting")
       },
       {
         key: "working",
-        title: "运行中",
+        title: t(language, "group.working"),
         tone: "accent",
         items: state.items.filter((item) => item.state === "working")
       },
       {
         key: "finished",
-        title: "完工与失败",
+        title: t(language, "group.finished"),
         tone: "success",
         items: state.items.filter((item) => item.state === "done" || item.state === "failed")
       }
@@ -2028,13 +3202,15 @@ select {
   </div>`;
   }
   function renderItems(state, pending2 = EMPTY_PENDING) {
+    const language = languageOf(state);
     const groups = panelItemGroups(state);
     const unreadTotal = state.items.filter(isUnreadFinished).length;
-    const body = state.items.length === 0 ? '<div class="empty">岛上很安静：暂无正在运行、待确认或已完工的 Agent / Bot 条目。</div>' : groups.map((group) => renderGroup(group.title, group.tone, group.items, state, group.key)).join("");
+    const subtitle = `${t(language, "items.subtitle", { total: state.counts.total })}${state.botMonitor.enabled ? t(language, "items.subtitleBot") : ""}`;
+    const body = state.items.length === 0 ? `<div class="empty">${escapeHtml(t(language, "items.empty"))}</div>` : groups.map((group) => renderGroup(group.title, group.tone, group.items, state, group.key)).join("");
     return `<section class="card" id="items-card">
     <div class="card-header">
-      <div class="card-title">${icon("list", 14)}实时概览 <span class="card-subtitle">${escapeHtml(state.counts.total)} 个条目${state.botMonitor.enabled ? " · 含 Orca Bot" : ""}</span></div>
-      ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending2.has("dismiss-all") ? "disabled" : ""}>全部标为已读（${escapeHtml(unreadTotal)}）</button>` : ""}
+      <div class="card-title">${icon("list", 14)}${escapeHtml(t(language, "items.title"))} <span class="card-subtitle">${escapeHtml(subtitle)}</span></div>
+      ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending2.has("dismiss-all") ? "disabled" : ""}>${escapeHtml(t(language, "items.dismissAll", { count: unreadTotal }))}</button>` : ""}
     </div>
     ${body}
   </section>`;
@@ -2107,19 +3283,21 @@ select {
   }
   function renderSettings(state, options = {}) {
     const s = state.settings;
+    const language = languageOf(state);
     const pending2 = options.pending ?? EMPTY_PENDING;
     const pathDirty2 = options.pathDirty === true;
     const now = typeof options.now === "number" && Number.isFinite(options.now) ? options.now : Date.now();
     const toggleDisabled = pending2.has("toggle");
     const visibilityDisabled = pending2.has("visibility");
     const dockDisabled = pending2.has("dockEdge");
+    const languageDisabled = pending2.has("language");
     const botDisabled = pending2.has("botMonitor");
     const notifyDisabled = pending2.has("notifications");
-    const visibilityOptions = Object.keys(VISIBILITY_LABELS).map(
-      (mode) => `<option value="${escapeHtml(mode)}"${s.visibility === mode ? " selected" : ""}>${escapeHtml(VISIBILITY_LABELS[mode])}</option>`
+    const visibilityOptions = ["when-minimized", "when-unfocused", "always"].map(
+      (mode) => `<option value="${escapeHtml(mode)}"${s.visibility === mode ? " selected" : ""}>${escapeHtml(visibilityLabel(mode, language))}</option>`
     ).join("");
-    const dockOptions = Object.keys(DOCK_LABELS).map(
-      (edge) => `<option value="${escapeHtml(edge)}"${s.dockEdge === edge ? " selected" : ""}>${escapeHtml(DOCK_LABELS[edge])}</option>`
+    const dockOptions = ["left", "right", "top", "bottom"].map(
+      (edge) => `<option value="${escapeHtml(edge)}"${s.dockEdge === edge ? " selected" : ""}>${escapeHtml(dockLabel(edge, language))}</option>`
     ).join("");
     const customPosition = state.customPosition ?? null;
     const scaleValue = typeof s.islandScale === "number" && Number.isFinite(s.islandScale) && s.islandScale >= MIN_ISLAND_SCALE && s.islandScale <= MAX_ISLAND_SCALE ? s.islandScale : DEFAULT_ISLAND_SCALE;
@@ -2128,74 +3306,83 @@ select {
     const positionResetPending = pending2.has("position-reset");
     return `<section class="card" id="settings-card">
     <div class="card-header">
-      <div class="card-title">${icon("settings", 14)}悬浮岛控制</div>
-      <span class="pill" data-tone="${state.islandVisible ? "accent" : "neutral"}"><span class="pill-dot"></span>${state.islandVisible ? "已开启" : "已关闭"}</span>
+      <div class="card-title">${icon("settings", 14)}${escapeHtml(t(language, "settings.title"))}</div>
+      <span class="pill" data-tone="${state.islandVisible ? "accent" : "neutral"}"><span class="pill-dot"></span>${escapeHtml(state.islandVisible ? t(language, "settings.on") : t(language, "settings.off"))}</span>
     </div>
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">启用悬浮岛</div>
-        <div class="setting-hint">${state.islandVisible ? "总开关已开启；Helper 运行时按显示时机自动显隐。" : "已关闭：不显示桌面悬浮窗，状态栏、控制台与系统通知仍可用。"}</div>
+        <div class="setting-label">${escapeHtml(t(language, "settings.enableIsland"))}</div>
+        <div class="setting-hint">${escapeHtml(state.islandVisible ? t(language, "settings.enableIslandHintOn") : t(language, "settings.enableIslandHintOff"))}</div>
       </div>
       <div class="setting-control">
-        <input class="switch" id="toggle-island" type="checkbox" data-action="toggle-island" aria-label="启用悬浮岛" ${state.islandVisible ? "checked" : ""} ${toggleDisabled ? "disabled" : ""}>
+        <input class="switch" id="toggle-island" type="checkbox" data-action="toggle-island" aria-label="${escapeHtml(t(language, "settings.enableIsland"))}" ${state.islandVisible ? "checked" : ""} ${toggleDisabled ? "disabled" : ""}>
       </div>
     </div>
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">显示时机</div>
-        <div class="setting-hint">${escapeHtml(visibilityHint(s.visibility))}</div>
+        <div class="setting-label">${escapeHtml(t(language, "settings.visibility"))}</div>
+        <div class="setting-hint">${escapeHtml(visibilityHint(s.visibility, language))}</div>
       </div>
       <div class="setting-control">
-        <select class="select" id="setting-visibility" data-setting="visibility" aria-label="显示时机" ${visibilityDisabled ? "disabled" : ""}>${visibilityOptions}</select>
+        <select class="select" id="setting-visibility" data-setting="visibility" aria-label="${escapeHtml(t(language, "settings.visibility"))}" ${visibilityDisabled ? "disabled" : ""}>${visibilityOptions}</select>
       </div>
     </div>
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">停靠位置</div>
-        <div class="setting-hint">${escapeHtml(dockHint(s.dockEdge, customPosition))}</div>
+        <div class="setting-label">${escapeHtml(t(language, "lang.label"))}</div>
+        <div class="setting-hint">${escapeHtml(t(language, "lang.hint"))}</div>
+      </div>
+      <div class="setting-control">
+        <select class="select lang-select" id="setting-language" data-setting="language" aria-label="${escapeHtml(t(language, "lang.label"))}" ${languageDisabled ? "disabled" : ""}>${languageOptionsHtml(language)}</select>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">${escapeHtml(t(language, "settings.dock"))}</div>
+        <div class="setting-hint">${escapeHtml(dockHint(s.dockEdge, customPosition, language))}</div>
       </div>
       <div class="setting-control setting-control-inline">
-        <select class="select" id="setting-dockEdge" data-setting="dockEdge" aria-label="停靠位置" ${dockDisabled ? "disabled" : ""}>${dockOptions}</select>
-        ${customPosition ? `<button class="btn btn-sm btn-ghost" type="button" data-action="reset-position" ${positionResetPending ? "disabled" : ""}>重置居中</button>` : ""}
+        <select class="select" id="setting-dockEdge" data-setting="dockEdge" aria-label="${escapeHtml(t(language, "settings.dock"))}" ${dockDisabled ? "disabled" : ""}>${dockOptions}</select>
+        ${customPosition ? `<button class="btn btn-sm btn-ghost" type="button" data-action="reset-position" ${positionResetPending ? "disabled" : ""}>${escapeHtml(t(language, "settings.resetPosition"))}</button>` : ""}
       </div>
     </div>
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">悬浮岛大小</div>
-        <div class="setting-hint">调整桌面悬浮岛的显示大小（60%–130%，默认 80%）；拖动即时生效。</div>
+        <div class="setting-label">${escapeHtml(t(language, "settings.scale"))}</div>
+        <div class="setting-hint">${escapeHtml(t(language, "settings.scaleHint"))}</div>
       </div>
       <div class="setting-control setting-control-range">
         <div class="range-row">
-          <input class="range" id="setting-islandScale" type="range" min="60" max="130" step="1" value="${escapeHtml(scalePct)}" data-setting="islandScale" aria-label="悬浮岛大小">
+          <input class="range" id="setting-islandScale" type="range" min="60" max="130" step="1" value="${escapeHtml(scalePct)}" data-setting="islandScale" aria-label="${escapeHtml(t(language, "settings.scale"))}">
           <span class="range-value" id="setting-islandScale-value">${escapeHtml(scalePct)}%</span>
-          ${scaleIsDefault ? "" : `<button class="btn btn-sm btn-ghost" type="button" data-action="reset-scale">重置</button>`}
+          ${scaleIsDefault ? "" : `<button class="btn btn-sm btn-ghost" type="button" data-action="reset-scale">${escapeHtml(t(language, "settings.reset"))}</button>`}
         </div>
       </div>
     </div>
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">Orca Bot 监控</div>
-        <div class="setting-hint">${botHint(state.botMonitor, now)}</div>
+        <div class="setting-label">${escapeHtml(t(language, "settings.botMonitor"))}</div>
+        <div class="setting-hint">${botHint(state.botMonitor, now, language)}</div>
       </div>
       <div class="setting-control">
-        <input class="switch" id="toggle-bot-monitor" type="checkbox" data-action="toggle-bot-monitor" aria-label="Orca Bot 监控" ${s.enableBotMonitor ? "checked" : ""} ${botDisabled ? "disabled" : ""}>
+        <input class="switch" id="toggle-bot-monitor" type="checkbox" data-action="toggle-bot-monitor" aria-label="${escapeHtml(t(language, "settings.botMonitor"))}" ${s.enableBotMonitor ? "checked" : ""} ${botDisabled ? "disabled" : ""}>
       </div>
     </div>
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">系统通知</div>
-        <div class="setting-hint">${s.enableNotifications ? "Agent 完工、失败、需要确认以及 Bot 需要你确认时发送系统通知。" : "已关闭：不会发送任何系统通知。"}</div>
+        <div class="setting-label">${escapeHtml(t(language, "settings.notifications"))}</div>
+        <div class="setting-hint">${escapeHtml(s.enableNotifications ? t(language, "settings.notificationsHintOn") : t(language, "settings.notificationsHintOff"))}</div>
       </div>
       <div class="setting-control">
-        <input class="switch" id="toggle-notifications" type="checkbox" data-action="toggle-notifications" aria-label="系统通知" ${s.enableNotifications ? "checked" : ""} ${notifyDisabled ? "disabled" : ""}>
+        <input class="switch" id="toggle-notifications" type="checkbox" data-action="toggle-notifications" aria-label="${escapeHtml(t(language, "settings.notifications"))}" ${s.enableNotifications ? "checked" : ""} ${notifyDisabled ? "disabled" : ""}>
       </div>
     </div>
   </section>`;
   }
-  function renderHelperError(h) {
+  function renderHelperError(h, language = DEFAULT_UI_LANGUAGE) {
     const err = h.lastError;
     if (!err) return "";
-    const steps = err.unsignedGuidance && err.steps && err.steps.length > 0 ? `<div class="steps"><div class="steps-title">未签名二进制的放行步骤</div><ol>${err.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol></div>` : "";
+    const steps = err.unsignedGuidance && err.steps && err.steps.length > 0 ? `<div class="steps"><div class="steps-title">${escapeHtml(t(language, "helper.unsignedStepsTitle"))}</div><ol>${err.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol></div>` : "";
     return `<div class="error-box" role="alert" data-code="${escapeHtml(err.code)}">
     <div class="error-head">${icon("alert", 14)}<span>${escapeHtml(err.title)}</span></div>
     <div class="error-msg">${escapeHtml(err.message)}</div>
@@ -2205,6 +3392,7 @@ select {
   }
   function renderHelper(state, options = {}) {
     const h = state.helper;
+    const language = languageOf(state);
     const pending2 = options.pending ?? EMPTY_PENDING;
     const pathDraft2 = options.pathDraft ?? null;
     const pathDirty2 = options.pathDirty === true;
@@ -2214,49 +3402,50 @@ select {
     const pathPending = pending2.has("path");
     const pathValue = pathDraft2 ?? state.settings.helperBinaryPath;
     const hasCustomPath = state.settings.helperBinaryPath.trim() !== "";
-    let downloadLabel = hasCustomPath ? "启用桌面悬浮岛" : "下载并启用桌面悬浮岛";
-    if (h.phase === "downloading") downloadLabel = "正在下载…";
-    else if (h.phase === "verifying") downloadLabel = "正在校验 SHA-256…";
-    else if (h.phase === "starting") downloadLabel = "正在启动…";
-    else if (pending2.has("helper-download")) downloadLabel = "处理中…";
-    const manifestText = h.manifestDigest ? escapeHtml(h.manifestDigest) : "不可用 — 内置 SHA-256 清单为空或不合法";
-    const placeholderHint = !h.manifestReady && !hasCustomPath ? `<div class="hint-box"><strong>内置 SHA-256 校验清单不可用：</strong>当前版本内置的 SHA-256 校验清单为空或不合法。点击“下载并启用悬浮岛”会明确提示并拒绝下载，绝不会下载或执行未经校验的文件。请检查发布清单，或在下方填写本地自编译的 Helper 路径进行调试。</div>` : "";
+    let downloadLabel = t(language, hasCustomPath ? "helper.downloadWithCustom" : "helper.download");
+    if (h.phase === "downloading") downloadLabel = t(language, "helper.downloading");
+    else if (h.phase === "verifying") downloadLabel = t(language, "helper.verifying");
+    else if (h.phase === "starting") downloadLabel = t(language, "helper.starting");
+    else if (pending2.has("helper-download")) downloadLabel = t(language, "helper.processing");
+    const manifestText = h.manifestDigest ? escapeHtml(h.manifestDigest) : escapeHtml(t(language, "helper.manifestUnavailable"));
+    const placeholderHint = !h.manifestReady && !hasCustomPath ? `<div class="hint-box"><strong>${escapeHtml(t(language, "helper.manifestWarningStrong"))}</strong>${escapeHtml(t(language, "helper.manifestWarningText"))}</div>` : "";
     const downloadDisabled = downloadPending || pathPending || !h.supported;
     const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported;
+    const pathHint = `${t(language, "helper.pathHint")}${pathDirty2 ? t(language, "helper.pathDirty") : ""}`;
     return `<section class="card" id="helper-card">
     <div class="card-header">
-      <div class="card-title">${icon("shield", 14)}桌面悬浮岛 Helper</div>
-      <span class="badge" data-tone="${phaseTone(h.phase)}">${escapeHtml(phaseLabel(h.phase))}</span>
+      <div class="card-title">${icon("shield", 14)}${escapeHtml(t(language, "helper.title"))}</div>
+      <span class="badge" data-tone="${phaseTone(h.phase)}">${escapeHtml(phaseLabel(h.phase, language))}</span>
     </div>
     <div class="helper-status-line">
-      <span class="helper-summary">${escapeHtml(h.summary)}</span>
+      <span class="helper-summary">${escapeHtml(helperSummary(h, language))}</span>
       ${h.running && h.pid !== null ? `<span class="pill" data-tone="success"><span class="pill-dot"></span>PID ${escapeHtml(h.pid)}</span>` : ""}
       ${h.helperVersion ? `<span class="pill" data-tone="neutral">Helper v${escapeHtml(h.helperVersion)}</span>` : ""}
     </div>
     <dl class="kv-grid">
-      <div class="kv"><dt>平台</dt><dd>${escapeHtml(platformLabel(h.platform))}${h.supported ? "" : "（不支持）"}</dd></div>
-      <div class="kv"><dt>版本</dt><dd>v${escapeHtml(h.version)}</dd></div>
-      <div class="kv"><dt>来源</dt><dd>${escapeHtml(sourceLabel(h.source))}</dd></div>
-      <div class="kv"><dt>进程状态</dt><dd>${h.running ? "运行中" : "未运行"}</dd></div>
-      <div class="kv kv-wide"><dt>可执行文件</dt><dd class="mono">${h.binaryPath ? escapeHtml(h.binaryPath) : "—"}</dd></div>
-      <div class="kv kv-wide"><dt>内置 SHA-256 清单</dt><dd class="mono">${manifestText}</dd></div>
+      <div class="kv"><dt>${escapeHtml(t(language, "helper.platform"))}</dt><dd>${escapeHtml(platformLabel(h.platform, language))}${h.supported ? "" : escapeHtml(t(language, "helper.unsupportedSuffix"))}</dd></div>
+      <div class="kv"><dt>${escapeHtml(t(language, "helper.version"))}</dt><dd>v${escapeHtml(h.version)}</dd></div>
+      <div class="kv"><dt>${escapeHtml(t(language, "helper.source"))}</dt><dd>${escapeHtml(sourceLabel(h.source, language))}</dd></div>
+      <div class="kv"><dt>${escapeHtml(t(language, "helper.processState"))}</dt><dd>${escapeHtml(t(language, h.running ? "helper.running" : "helper.notRunning"))}</dd></div>
+      <div class="kv kv-wide"><dt>${escapeHtml(t(language, "helper.executable"))}</dt><dd class="mono">${h.binaryPath ? escapeHtml(h.binaryPath) : "—"}</dd></div>
+      <div class="kv kv-wide"><dt>${escapeHtml(t(language, "helper.manifest"))}</dt><dd class="mono">${manifestText}</dd></div>
     </dl>
     ${placeholderHint}
-    ${renderHelperError(h)}
+    ${renderHelperError(h, language)}
     <div class="actions-row">
       ${!h.running ? `<button class="btn btn-primary" type="button" data-action="helper-download" ${downloadDisabled ? "disabled" : ""}>${icon(phaseBusy ? "refresh" : "download", 14)}${escapeHtml(downloadLabel)}</button>` : ""}
-      <button class="btn" type="button" data-action="helper-restart" ${restartDisabled ? "disabled" : ""}>${icon("restart", 14)}${restartPending ? "处理中…" : h.running ? "重启 Helper" : "重新检测 / 启动 Helper"}</button>
+      <button class="btn" type="button" data-action="helper-restart" ${restartDisabled ? "disabled" : ""}>${icon("restart", 14)}${escapeHtml(restartPending ? t(language, "helper.processing") : h.running ? t(language, "helper.restart") : t(language, "helper.redetect"))}</button>
     </div>
     <div class="path-form">
-      <label class="field-label" for="helper-path-input">自定义 Helper 路径（高级）</label>
+      <label class="field-label" for="helper-path-input">${escapeHtml(t(language, "helper.pathLabel"))}</label>
       <div class="path-row">
-        <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="例如 C:\\Tools\\orca-agent-island-helper.exe 或 /usr/local/bin/orca-agent-island-helper" value="${escapeHtml(pathValue)}" ${pathPending ? "disabled" : ""}>
-        <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? "disabled" : ""}>保存路径</button>
-        ${pathValue.trim() !== "" ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? "disabled" : ""}>清除</button>` : ""}
+        <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="${escapeHtml(t(language, "helper.pathPlaceholder"))}" value="${escapeHtml(pathValue)}" ${pathPending ? "disabled" : ""}>
+        <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? "disabled" : ""}>${escapeHtml(t(language, "helper.savePath"))}</button>
+        ${pathValue.trim() !== "" ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? "disabled" : ""}>${escapeHtml(t(language, "helper.clear"))}</button>` : ""}
       </div>
-      <div class="field-hint">非空时直接使用该可执行文件，跳过下载与 SHA-256 校验（仅用于本地自编译调试）；留空则恢复使用已校验的缓存版本。${pathDirty2 ? " 有未保存的修改。" : ""}</div>
+      <div class="field-hint">${escapeHtml(pathHint)}</div>
     </div>
-    <div class="hint-box"><strong>降级模式说明：</strong>Helper 负责绘制桌面悬浮窗；它未运行时 Agent Island 仍通过状态栏计数、本控制台与系统通知工作。点击列表条目可跳转到对应的终端、工作区或 Bot 会话。</div>
+    <div class="hint-box"><strong>${escapeHtml(t(language, "helper.degradedStrong"))}</strong>${escapeHtml(t(language, "helper.degradedText"))}</div>
   </section>`;
   }
   var PANEL_SLOT_IDS = [
@@ -2269,7 +3458,9 @@ select {
     "slot-helper",
     "slot-footer"
   ];
-  var PANEL_FOOTER_HTML = '<div class="footer-note">Agent Island 不收集任何数据：零遥测、面板零外链、无网络监听端口；Worker 仅在本机通过 stdin/stdout NDJSON 与 Helper 通信。</div>';
+  var PANEL_FOOTER_HTML = `<div class="footer-note">${escapeHtml(
+    t("zh-CN", "footer.privacy")
+  )}</div>`;
   function renderPanelSkeleton() {
     return `<div id="panel-skeleton">
     <div id="slot-topbar"></div>
@@ -2288,10 +3479,12 @@ select {
     <div id="slot-footer"></div>
   </div>`;
   }
-  function renderFooter() {
-    return PANEL_FOOTER_HTML;
+  function renderFooter(language = DEFAULT_UI_LANGUAGE) {
+    if (normalizeLanguage(language) === "zh-CN") return PANEL_FOOTER_HTML;
+    return `<div class="footer-note">${escapeHtml(t(language, "footer.privacy"))}</div>`;
   }
   function renderPanelSections(state, context = {}) {
+    const language = languageOf(state);
     const pending2 = context.pending ?? EMPTY_PENDING;
     const notice2 = context.notice ?? null;
     const pathDraft2 = context.pathDraft ?? null;
@@ -2299,13 +3492,13 @@ select {
     const now = typeof context.now === "number" && Number.isFinite(context.now) ? context.now : Date.now();
     return {
       "slot-topbar": renderTopbar(state, pending2),
-      "slot-notice": renderNotice(notice2),
-      "slot-banner": state.degraded ? renderBanner() : "",
+      "slot-notice": renderNotice(notice2, language),
+      "slot-banner": state.degraded ? renderBanner(language) : "",
       "slot-kpis": renderKpis(state),
       "slot-items": renderItems(state, pending2),
       "slot-settings": renderSettings(state, { pending: pending2, pathDirty: pathDirty2, now }),
       "slot-helper": renderHelper(state, { pending: pending2, pathDraft: pathDraft2, pathDirty: pathDirty2 }),
-      "slot-footer": renderFooter()
+      "slot-footer": renderFooter(language)
     };
   }
   function normalizePanelSectionHtml(slot, html) {
@@ -2339,23 +3532,25 @@ select {
     }
     return { signatures, updates };
   }
-  function renderLoading(loading2, connectError2) {
+  function renderLoading(loading2, connectError2, language = DEFAULT_UI_LANGUAGE) {
     if (connectError2) {
       return `<div class="loading"><div class="fatal-card">
-      <div class="fatal-title">无法连接到 Agent Island worker</div>
+      <div class="fatal-title">${escapeHtml(t(language, "loading.connectTitle"))}</div>
       <div class="fatal-text">${escapeHtml(connectError2)}</div>
       <div class="actions-row actions-center">
-        <button class="btn btn-primary" type="button" data-action="retry-connect">重试连接</button>
+        <button class="btn btn-primary" type="button" data-action="retry-connect">${escapeHtml(t(language, "loading.retry"))}</button>
       </div>
     </div></div>`;
     }
-    if (!loading2) return '<div class="loading"><div class="fatal-card"><div class="fatal-title">暂无状态</div><div class="fatal-text">worker 尚未返回状态，请点击重试。</div><div class="actions-row actions-center"><button class="btn btn-primary" type="button" data-action="retry-connect">重试连接</button></div></div></div>';
-    return `<div class="loading"><div class="loading-card"><div class="spinner"></div><div class="fatal-title">正在加载 Agent Island…</div><div class="fatal-text">正在向插件 worker 获取当前状态。</div></div></div>`;
+    if (!loading2) {
+      return `<div class="loading"><div class="fatal-card"><div class="fatal-title">${escapeHtml(t(language, "loading.emptyTitle"))}</div><div class="fatal-text">${escapeHtml(t(language, "loading.emptyText"))}</div><div class="actions-row actions-center"><button class="btn btn-primary" type="button" data-action="retry-connect">${escapeHtml(t(language, "loading.retry"))}</button></div></div></div>`;
+    }
+    return `<div class="loading"><div class="loading-card"><div class="spinner"></div><div class="fatal-title">${escapeHtml(t(language, "loading.title"))}</div><div class="fatal-text">${escapeHtml(t(language, "loading.text"))}</div></div></div>`;
   }
-  function renderFatalNoOrca() {
+  function renderFatalNoOrca(language = DEFAULT_UI_LANGUAGE) {
     return `<div class="loading"><div class="fatal-card">
-    <div class="fatal-title">请在 Orca 中打开此控制台</div>
-    <div class="fatal-text">Agent Island 控制台是一个受沙箱保护的 Orca 面板，需要通过 Orca 的插件系统加载后才能读取状态。</div>
+    <div class="fatal-title">${escapeHtml(t(language, "fatal.noOrcaTitle"))}</div>
+    <div class="fatal-text">${escapeHtml(t(language, "fatal.noOrcaText"))}</div>
   </div></div>`;
   }
 
@@ -2396,6 +3591,25 @@ select {
   var skeletonMounted = false;
   var sectionSignatures = {};
   var keyedItemSnapshots = [];
+  var itemsLanguage = null;
+  var LANGUAGE_CACHE_KEY = "agentIslandPanelLanguage";
+  function readCachedLanguage() {
+    try {
+      const value = globalThis.localStorage?.getItem(LANGUAGE_CACHE_KEY);
+      if (isUiLanguage(value)) return value;
+    } catch {
+    }
+    return "zh-CN";
+  }
+  function writeCachedLanguage(language) {
+    try {
+      globalThis.localStorage?.setItem(LANGUAGE_CACHE_KEY, language);
+    } catch {
+    }
+  }
+  function uiLanguage() {
+    return normalizeLanguage(current?.settings.language ?? readCachedLanguage());
+  }
   function isRecord(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
@@ -2408,7 +3622,7 @@ select {
       if (code) return code;
     }
     if (error instanceof Error && error.message) return error.message;
-    return String(error ?? "未知错误");
+    return String(error ?? t(uiLanguage(), "panel.unknownError"));
   }
   function adoptState(value) {
     if (!isRecord(value)) return false;
@@ -2417,6 +3631,7 @@ select {
     }
     if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false;
     current = value;
+    if (isUiLanguage(current.settings.language)) writeCachedLanguage(current.settings.language);
     loading = false;
     connectError = null;
     return true;
@@ -2479,6 +3694,7 @@ select {
   function resetPanelSkeleton() {
     skeletonMounted = false;
     keyedItemSnapshots = [];
+    itemsLanguage = null;
     for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot];
   }
   function parsePanelElement(html) {
@@ -2510,6 +3726,13 @@ select {
     }
   }
   function syncItemsSlot(container, state, html) {
+    const language = normalizeLanguage(state.settings.language);
+    if (itemsLanguage !== language) {
+      container.innerHTML = html;
+      keyedItemSnapshots = keyedItemRowSnapshots(state);
+      itemsLanguage = language;
+      return;
+    }
     const card = container.querySelector("#items-card");
     if (!card) {
       container.innerHTML = html;
@@ -2620,7 +3843,7 @@ select {
     if (!root) return;
     if (!frame) {
       resetPanelSkeleton();
-      root.innerHTML = renderFatalNoOrca();
+      root.innerHTML = renderFatalNoOrca(uiLanguage());
       return;
     }
     const active = document.activeElement;
@@ -2628,7 +3851,7 @@ select {
     const selection = active instanceof HTMLInputElement && active.type === "text" ? [active.selectionStart, active.selectionEnd] : null;
     if (!current) {
       resetPanelSkeleton();
-      root.innerHTML = renderLoading(loading, connectError);
+      root.innerHTML = renderLoading(loading, connectError, uiLanguage());
       restoreFocus(activeId, selection);
       return;
     }
@@ -2669,7 +3892,7 @@ select {
     render();
     try {
       const state = await frame.plugin.request("island.getState");
-      if (!adoptState(state)) connectError = "worker 返回的状态格式无效。";
+      if (!adoptState(state)) connectError = t(uiLanguage(), "panel.invalidState");
     } catch (error) {
       connectError = describeError(error);
     }
@@ -2683,7 +3906,7 @@ select {
     try {
       await fn();
     } catch (error) {
-      showNotice("danger", `请求失败：${describeError(error)}`);
+      showNotice("danger", t(uiLanguage(), "panel.requestFailed", { detail: describeError(error) }));
     } finally {
       pending.delete(key);
       render();
@@ -2697,17 +3920,18 @@ select {
   async function setIslandVisible(visible) {
     await runAction("toggle", async () => {
       const result = await frame.plugin.request("island.toggle", { visible });
+      const language = uiLanguage();
       handleActionResult(
         result,
-        visible ? "悬浮岛已开启。" : "悬浮岛已关闭（状态栏与控制台仍可用）。",
-        "切换悬浮岛失败。"
+        t(language, visible ? "panel.islandOn" : "panel.islandOff"),
+        t(language, "panel.toggleIslandFailed")
       );
     });
   }
   async function updateSettings(key, patch, okText) {
     await runAction(key, async () => {
       const result = await frame.plugin.request("island.settings.update", patch);
-      handleActionResult(result, okText, "保存设置失败。");
+      handleActionResult(result, okText, t(uiLanguage(), "panel.saveSettingsFailed"));
     });
   }
   function clearScaleLiveTimer() {
@@ -2724,6 +3948,12 @@ select {
   function setScaleOptimistic(scale) {
     if (!current) return;
     current = { ...current, settings: { ...current.settings, islandScale: scale } };
+  }
+  function setLanguageOptimistic(language) {
+    if (current) {
+      current = { ...current, settings: { ...current.settings, language } };
+    }
+    writeCachedLanguage(language);
   }
   function scheduleScaleLiveUpdate(scale) {
     scaleLiveValue = scale;
@@ -2743,7 +3973,7 @@ select {
       if (seq !== scaleRequestSeq) return;
       adoptActionResult(result);
       if (!result.ok) {
-        showNotice("danger", result.error || "调整悬浮岛大小失败。");
+        showNotice("danger", result.error || t(uiLanguage(), "panel.scaleFailed"));
         return;
       }
       if (sliderDragging) {
@@ -2754,7 +3984,9 @@ select {
       }
       render();
     } catch (error) {
-      if (seq === scaleRequestSeq) showNotice("danger", `请求失败：${describeError(error)}`);
+      if (seq === scaleRequestSeq) {
+        showNotice("danger", t(uiLanguage(), "panel.requestFailed", { detail: describeError(error) }));
+      }
     }
   }
   function commitScale(scale, resetNotice = false) {
@@ -2773,15 +4005,20 @@ select {
         adoptActionResult(result);
         if (result.ok) {
           if (resetNotice) {
-            showNotice("success", `悬浮岛大小已重置为 ${Math.round(scale * 100)}%。`);
+            showNotice(
+              "success",
+              t(uiLanguage(), "panel.scaleReset", { percent: Math.round(scale * 100) })
+            );
           } else {
             render();
           }
         } else {
-          showNotice("danger", result.error || "保存悬浮岛大小失败。");
+          showNotice("danger", result.error || t(uiLanguage(), "panel.scaleSaveFailed"));
         }
       } catch (error) {
-        if (seq === scaleRequestSeq) showNotice("danger", `请求失败：${describeError(error)}`);
+        if (seq === scaleRequestSeq) {
+          showNotice("danger", t(uiLanguage(), "panel.requestFailed", { detail: describeError(error) }));
+        }
       }
     })();
   }
@@ -2800,7 +4037,11 @@ select {
   async function resetPosition() {
     await runAction("position-reset", async () => {
       const result = await frame.plugin.request("island.position.reset");
-      handleActionResult(result, "已重置为停靠边缘居中。", "重置悬浮岛位置失败。");
+      handleActionResult(
+        result,
+        t(uiLanguage(), "panel.positionReset"),
+        t(uiLanguage(), "panel.positionResetFailed")
+      );
     });
   }
   async function savePath() {
@@ -2811,9 +4052,12 @@ select {
       if (result.ok) {
         pathDraft = null;
         pathDirty = false;
-        showNotice("success", value ? "已保存自定义 Helper 路径。" : "已清除自定义 Helper 路径。");
+        showNotice(
+          "success",
+          t(uiLanguage(), value ? "panel.pathSaved" : "panel.pathCleared")
+        );
       } else {
-        showNotice("danger", result.error || "保存 Helper 路径失败。");
+        showNotice("danger", result.error || t(uiLanguage(), "panel.pathSaveFailed"));
       }
     });
   }
@@ -2824,9 +4068,9 @@ select {
       if (result.ok) {
         pathDraft = null;
         pathDirty = false;
-        showNotice("success", "已清除自定义 Helper 路径，恢复使用缓存版本。");
+        showNotice("success", t(uiLanguage(), "panel.pathClearedCache"));
       } else {
-        showNotice("danger", result.error || "清除 Helper 路径失败。");
+        showNotice("danger", result.error || t(uiLanguage(), "panel.pathClearFailed"));
       }
     });
   }
@@ -2834,23 +4078,23 @@ select {
     await runAction("helper-download", async () => {
       const result = await frame.plugin.request("island.helper.download");
       adoptActionResult(result);
-      if (result.ok) showNotice("success", "桌面悬浮岛已启动。");
-      else showNotice("danger", result.error || "Helper 未能启动，请查看 Helper 状态与错误指引。");
+      if (result.ok) showNotice("success", t(uiLanguage(), "panel.helperStarted"));
+      else showNotice("danger", result.error || t(uiLanguage(), "panel.helperStartFailed"));
     });
   }
   async function restartHelper() {
     await runAction("helper-restart", async () => {
       const result = await frame.plugin.request("island.helper.restart");
       adoptActionResult(result);
-      if (result.ok) showNotice("success", "Helper 已启动。");
-      else showNotice("danger", result.error || "Helper 未启动，请查看 Helper 状态与错误指引。");
+      if (result.ok) showNotice("success", t(uiLanguage(), "panel.helperRestarted"));
+      else showNotice("danger", result.error || t(uiLanguage(), "panel.helperRestartFailed"));
     });
   }
   async function refresh() {
     await runAction("refresh", async () => {
       const state = await frame.plugin.request("island.refresh");
       adoptState(state);
-      showNotice("success", "已刷新 Agent 与 Bot 状态。");
+      showNotice("success", t(uiLanguage(), "panel.refreshed"));
     });
   }
   async function dismiss(id, all = false) {
@@ -2859,7 +4103,7 @@ select {
       const input = all ? { all: true } : id ? { id } : void 0;
       const result = await frame.plugin.request("island.dismiss", input);
       adoptActionResult(result);
-      if (!result.ok) showNotice("danger", result.error || "清除未读失败。");
+      if (!result.ok) showNotice("danger", result.error || t(uiLanguage(), "panel.dismissFailed"));
     });
   }
   async function jumpTo(id) {
@@ -2872,12 +4116,15 @@ select {
       if (result.ok) {
         const failedStep = Array.isArray(result.steps) ? result.steps.find((step) => step && step.ok === false) : void 0;
         if (failedStep) {
-          showNotice("warning", `已跳转，但有步骤未完成：${failedStep.detail || failedStep.step}`);
+          showNotice(
+            "warning",
+            t(uiLanguage(), "panel.jumpPartial", { detail: failedStep.detail || failedStep.step })
+          );
         } else {
-          showNotice("success", "已跳转到目标位置。");
+          showNotice("success", t(uiLanguage(), "panel.jumped"));
         }
       } else {
-        showNotice("danger", result.error?.message || "跳转失败。");
+        showNotice("danger", result.error?.message || t(uiLanguage(), "panel.jumpFailed"));
       }
     });
   }
@@ -2951,19 +4198,21 @@ select {
       }
       if (action === "toggle-bot-monitor") {
         const enabled = target.checked;
+        const language = uiLanguage();
         void updateSettings(
           "botMonitor",
           { enableBotMonitor: enabled },
-          enabled ? "已开启 Orca Bot 监控。" : "已关闭 Orca Bot 监控。"
+          t(language, enabled ? "panel.botMonitorOn" : "panel.botMonitorOff")
         );
         return;
       }
       if (action === "toggle-notifications") {
         const enabled = target.checked;
+        const language = uiLanguage();
         void updateSettings(
           "notifications",
           { enableNotifications: enabled },
-          enabled ? "已开启系统通知。" : "已关闭系统通知。"
+          t(language, enabled ? "panel.notificationsOn" : "panel.notificationsOff")
         );
         return;
       }
@@ -2976,12 +4225,37 @@ select {
     }
     if (target instanceof HTMLSelectElement) {
       const setting = target.dataset.setting;
+      if (setting === "language") {
+        const value = target.value;
+        if (!isUiLanguage(value)) return;
+        if (current && current.settings.language === value) return;
+        setLanguageOptimistic(value);
+        render();
+        void updateSettings(
+          "language",
+          { language: value },
+          t(value, "panel.languageSet", { label: languageLabel(value) })
+        );
+        return;
+      }
       if (setting === "visibility" || setting === "dockEdge") {
         const value = target.value;
-        const key = setting === "visibility" ? "visibility" : "dockEdge";
-        const okText = setting === "visibility" ? `显示时机已设为“${VISIBILITY_LABELS[value] ?? value}”。` : `停靠位置已设为“${DOCK_LABELS[value] ?? value}”。`;
-        const patch = setting === "visibility" ? { visibility: value } : { dockEdge: value };
-        void updateSettings(key, patch, okText);
+        const language = uiLanguage();
+        if (setting === "visibility") {
+          const mode = value;
+          void updateSettings(
+            "visibility",
+            { visibility: mode },
+            t(language, "panel.visibilitySet", { label: visibilityLabel(mode, language) })
+          );
+        } else {
+          const edge = value;
+          void updateSettings(
+            "dockEdge",
+            { dockEdge: edge },
+            t(language, "panel.dockSet", { label: dockLabel(edge, language) })
+          );
+        }
       }
     }
   }
@@ -3013,18 +4287,20 @@ select {
         pathDirty = dirty;
         const hint = target.parentElement?.parentElement?.querySelector(".field-hint");
         if (hint) {
-          hint.textContent = `非空时直接使用该可执行文件，跳过下载与 SHA-256 校验（仅用于本地自编译调试）；留空则恢复使用已校验的缓存版本。${pathDirty ? " 有未保存的修改。" : ""}`;
+          const language = uiLanguage();
+          hint.textContent = `${t(language, "helper.pathHint")}${pathDirty ? t(language, "helper.pathDirty") : ""}`;
         }
       }
     }
   }
   function tick() {
     if (!current) return;
+    const language = normalizeLanguage(current.settings.language);
     const now = Date.now();
     const byId = new Map(current.items.map((item) => [item.id, item]));
     for (const el of Array.from(document.querySelectorAll("[data-elapsed-id]"))) {
       const item = byId.get(el.dataset.elapsedId || "");
-      if (item) el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now));
+      if (item) el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now), language);
     }
     const latestPolledAt = current.botMonitor.lastPolledAt;
     for (const el of Array.from(document.querySelectorAll("[data-relative-ts]"))) {
@@ -3033,7 +4309,7 @@ select {
         if (el.dataset.relativeTs !== nextTs) el.dataset.relativeTs = nextTs;
       }
       const ts = Number(el.dataset.relativeTs);
-      el.textContent = formatRelativeTime(ts, now);
+      el.textContent = formatRelativeTime(ts, now, "—", language);
     }
   }
   function boot() {

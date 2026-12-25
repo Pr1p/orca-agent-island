@@ -1,6 +1,30 @@
 // Pure presentation helpers for the control panel (also covered by tests).
+// Every text helper accepts an optional UI language (defaults to zh-CN so the
+// historical behaviour stays unchanged for callers that omit it).
 
-import { DEFAULT_ISLAND_SCALE, type AgentState, type BotMonitorView, type DockEdge, type HelperPhase, type HelperPlatform, type IslandItemView, type VisibilityMode } from '../types'
+import {
+  DEFAULT_ISLAND_SCALE,
+  type AgentState,
+  type BotMonitorView,
+  type DockEdge,
+  type HelperPhase,
+  type HelperPlatform,
+  type IslandItemView,
+  type UiLanguage,
+  type VisibilityMode
+} from '../types'
+import {
+  botHintIn,
+  dockLabelIn,
+  formatElapsedIn,
+  formatRelativeTimeIn,
+  phaseLabelIn,
+  platformLabelIn,
+  sourceLabelIn,
+  stateLabelIn,
+  targetLabelIn,
+  visibilityLabelIn
+} from '../i18n'
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -11,19 +35,9 @@ export function escapeHtml(value: unknown): string {
     .replace(/'/g, '&#39;')
 }
 
-/** Compact Chinese elapsed time: "42 秒", "3 分 12 秒", "2 小时 5 分", "3 天 4 小时". */
-export function formatElapsed(ms: number): string {
-  const total = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0
-  if (total < 60) return `${total} 秒`
-  const minutes = Math.floor(total / 60)
-  const seconds = total % 60
-  if (minutes < 60) return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分钟`
-  const hours = Math.floor(minutes / 60)
-  const remMinutes = minutes % 60
-  if (hours < 24) return remMinutes > 0 ? `${hours} 小时 ${remMinutes} 分` : `${hours} 小时`
-  const days = Math.floor(hours / 24)
-  const remHours = hours % 24
-  return remHours > 0 ? `${days} 天 ${remHours} 小时` : `${days} 天`
+/** Compact elapsed time: "42 秒", "3 分 12 秒", "2 小时 5 分", "3 天 4 小时". */
+export function formatElapsed(ms: number, language: UiLanguage = 'zh-CN'): string {
+  return formatElapsedIn(ms, language)
 }
 
 /** Token counts as compact text: 950, 1.2k, 12.3k, 1.25M. */
@@ -39,22 +53,14 @@ export function formatTokens(tokens: number | undefined | null): string {
   return `${m >= 100 ? Math.round(m) : m.toFixed(2).replace(/\.?0+$/, '')}M`
 }
 
-/** Relative time in Chinese; `null`/invalid renders the fallback. */
-export function formatRelativeTime(ts: number | null | undefined, now: number, fallback = '—'): string {
-  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return fallback
-  const diff = now - ts
-  if (diff < 0) {
-    const future = Math.abs(diff)
-    if (future < 60_000) return '即将'
-    if (future < 3_600_000) return `${Math.floor(future / 60_000)} 分钟后`
-    if (future < 86_400_000) return `${Math.floor(future / 3_600_000)} 小时后`
-    return `${Math.floor(future / 86_400_000)} 天后`
-  }
-  if (diff < 10_000) return '刚刚'
-  if (diff < 60_000) return `${Math.floor(diff / 1000)} 秒前`
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  return `${Math.floor(diff / 86_400_000)} 天前`
+/** Relative time; `null`/invalid renders the fallback. */
+export function formatRelativeTime(
+  ts: number | null | undefined,
+  now: number,
+  fallback = '—',
+  language: UiLanguage = 'zh-CN'
+): string {
+  return formatRelativeTimeIn(ts, now, fallback, language)
 }
 
 export const STATE_LABELS: Record<AgentState, string> = {
@@ -65,8 +71,9 @@ export const STATE_LABELS: Record<AgentState, string> = {
   failed: '失败'
 }
 
-export function stateLabel(state: AgentState): string {
-  return STATE_LABELS[state] ?? state
+export function stateLabel(state: AgentState, language: UiLanguage = 'zh-CN'): string {
+  const label = stateLabelIn(state, language)
+  return label || state
 }
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
@@ -99,8 +106,9 @@ export const PHASE_LABELS: Record<HelperPhase, string> = {
   error: '错误'
 }
 
-export function phaseLabel(phase: HelperPhase): string {
-  return PHASE_LABELS[phase] ?? phase
+export function phaseLabel(phase: HelperPhase, language: UiLanguage = 'zh-CN'): string {
+  const label = phaseLabelIn(phase, language)
+  return label || phase
 }
 
 export function phaseTone(phase: HelperPhase): Tone {
@@ -142,6 +150,13 @@ export const VISIBILITY_LABELS: Record<VisibilityMode, string> = {
   always: '始终显示'
 }
 
+export function visibilityLabel(
+  mode: VisibilityMode,
+  language: UiLanguage = 'zh-CN'
+): string {
+  return visibilityLabelIn(mode, language) || mode
+}
+
 export const DOCK_LABELS: Record<DockEdge, string> = {
   left: '左侧',
   right: '右侧',
@@ -149,36 +164,29 @@ export const DOCK_LABELS: Record<DockEdge, string> = {
   bottom: '底部'
 }
 
-export function platformLabel(platform: HelperPlatform | null): string {
-  switch (platform) {
-    case 'win32-x64':
-      return 'Windows x64'
-    case 'darwin-arm64':
-      return 'macOS Apple Silicon (arm64)'
-    case 'darwin-x64':
-      return 'macOS Intel (x64)'
-    default:
-      return '不支持的平台'
-  }
+export function dockLabel(edge: DockEdge, language: UiLanguage = 'zh-CN'): string {
+  return dockLabelIn(edge, language) || edge
 }
 
-export function sourceLabel(source: 'none' | 'custom' | 'cache'): string {
-  switch (source) {
-    case 'custom':
-      return '自定义路径'
-    case 'cache':
-      return '缓存版本（已校验）'
-    default:
-      return '尚未就绪'
-  }
+export function platformLabel(
+  platform: HelperPlatform | null,
+  language: UiLanguage = 'zh-CN'
+): string {
+  return platformLabelIn(platform, language)
 }
 
-export function targetLabel(item: Pick<IslandItemView, 'target'>): string {
-  const target = item.target
-  if (!target) return ''
-  if (target.type === 'terminal') return '跳转到终端'
-  if (target.type === 'workspace') return '打开工作区'
-  return '打开 Bot 会话'
+export function sourceLabel(
+  source: 'none' | 'custom' | 'cache',
+  language: UiLanguage = 'zh-CN'
+): string {
+  return sourceLabelIn(source, language)
+}
+
+export function targetLabel(
+  item: Pick<IslandItemView, 'target'>,
+  language: UiLanguage = 'zh-CN'
+): string {
+  return targetLabelIn(item, language)
 }
 
 /** Whether an item is a finished (done/failed) entry whose unread badge can be cleared. */
@@ -189,28 +197,12 @@ export function isUnreadFinished(item: Pick<IslandItemView, 'state' | 'unread'>)
 /** Bot monitor hint text. Every dynamic field (including `lastError` and
  *  relative timestamps) is HTML-escaped because the panel injects it into
  *  innerHTML. */
-export function botHint(bot: BotMonitorView, now: number): string {
-  if (!bot.enabled) return '已关闭：不会轮询 orca bot 列表。'
-  if (bot.lastError) {
-    const relative = bot.lastPolledAt
-      ? `（上次成功 <span data-relative-ts="${escapeHtml(bot.lastPolledAt)}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>）`
-      : ''
-    return `轮询异常：${escapeHtml(bot.lastError)}${relative}`
-  }
-  const parts: string[] = []
-  parts.push(`已监控 ${escapeHtml(bot.bots)} 个 Bot · ${escapeHtml(bot.items)} 条可见事项`)
-  if (bot.throttled) {
-    const seconds = Math.max(1, Math.round(bot.pollIntervalMs / 1000))
-    parts.push(`悬浮岛隐藏且 Orca 在前台：已自适应降频至 ${escapeHtml(seconds)} 秒`)
-  }
-  if (bot.lastPolledAt !== null) {
-    parts.push(
-      `上次轮询 <span data-relative-ts="${escapeHtml(bot.lastPolledAt)}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>`
-    )
-  } else {
-    parts.push('尚未轮询')
-  }
-  return parts.join(' · ')
+export function botHint(
+  bot: BotMonitorView,
+  now: number,
+  language: UiLanguage = 'zh-CN'
+): string {
+  return botHintIn(bot, now, language)
 }
 
 /** Elapsed time right now: finished entries are fixed, other rows keep

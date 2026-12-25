@@ -221,6 +221,73 @@
   var TOAST_DURATION_MS = 2600;
   var DRAG_START_THRESHOLD_PX = 4;
 
+  /* Compact offline UI dictionary (English / Simplified Chinese / Korean /
+     Japanese). Full panel strings live in src/i18n.ts; this only covers the
+     floating-island card, toast and tooltips. Unknown values fall back to
+     zh-CN. */
+  var MESSAGES = {
+    'zh-CN': {
+      summaryItems: '{count} 项',
+      summaryActive: '进行中 {count}',
+      summaryNeeds: '需要你 {count}',
+      summaryUnread: '未读完成 {count}',
+      summaryTotal: '共 {count} 项',
+      clearAll: '全部清除',
+      empty: '暂无进行中的任务',
+      botOff: 'Bot 监控已关闭（仅提示，不影响 Agent 任务）',
+      toastDone: '已完成',
+      overflowBottom: '已到底部，点击展开全部详情',
+      overflowMore: '还有 {count} 项，点击展开全部详情',
+      dismissRow: '清除此通知',
+      messages: '{count} 条消息'
+    },
+    en: {
+      summaryItems: '{count} items',
+      summaryActive: 'Active {count}',
+      summaryNeeds: 'Needs you {count}',
+      summaryUnread: 'Unread done {count}',
+      summaryTotal: 'Total {count}',
+      clearAll: 'Clear all',
+      empty: 'No tasks in progress',
+      botOff: 'Bot monitoring is off (informational only; Agent tasks are unaffected)',
+      toastDone: 'Done',
+      overflowBottom: 'At the bottom; click to expand all details',
+      overflowMore: '{count} more; click to expand all details',
+      dismissRow: 'Dismiss this notification',
+      messages: '{count} messages'
+    },
+    ko: {
+      summaryItems: '{count}개 항목',
+      summaryActive: '진행 중 {count}',
+      summaryNeeds: '확인 필요 {count}',
+      summaryUnread: '미확인 완료 {count}',
+      summaryTotal: '총 {count}개',
+      clearAll: '모두 지우기',
+      empty: '진행 중인 작업이 없습니다',
+      botOff: 'Bot 모니터링이 꺼져 있습니다(안내만 표시되며 Agent 작업에는 영향 없음)',
+      toastDone: '완료됨',
+      overflowBottom: '맨 끝입니다. 클릭하여 전체 상세 보기',
+      overflowMore: '{count}개 더 있음. 클릭하여 전체 상세 보기',
+      dismissRow: '이 알림 지우기',
+      messages: '메시지 {count}개'
+    },
+    ja: {
+      summaryItems: '{count} 項目',
+      summaryActive: '実行中 {count}',
+      summaryNeeds: '要確認 {count}',
+      summaryUnread: '未読の完了 {count}',
+      summaryTotal: '合計 {count} 件',
+      clearAll: 'すべてクリア',
+      empty: '進行中のタスクはありません',
+      botOff: 'Bot 監視はオフです（表示のみで Agent タスクには影響しません）',
+      toastDone: '完了',
+      overflowBottom: '最下部です。クリックして全詳細を展開',
+      overflowMore: 'あと {count} 件。クリックして全詳細を展開',
+      dismissRow: 'この通知をクリア',
+      messages: '{count} 件のメッセージ'
+    }
+  };
+
   var shell = document.getElementById('shell');
   var capsule = document.getElementById('capsule');
   var card = document.getElementById('card');
@@ -233,6 +300,7 @@
     expanded: false,
     monitorBot: true,
     visible: false,
+    language: 'zh-CN',
     receivedAtLocal: Date.now(),
     position: null,
     snapshot: null
@@ -257,6 +325,21 @@
 
   function hasOwn(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
+  function normalizeLanguage(value) {
+    return typeof value === 'string' && hasOwn(MESSAGES, value) ? value : 'zh-CN';
+  }
+
+  function t(key, vars) {
+    var dict = hasOwn(MESSAGES, state.language) ? MESSAGES[state.language] : MESSAGES['zh-CN'];
+    var template = hasOwn(dict, key) ? dict[key] : hasOwn(MESSAGES['zh-CN'], key) ? MESSAGES['zh-CN'][key] : key;
+    if (!vars) {
+      return template;
+    }
+    return template.replace(/\{(\w+)\}/g, function (match, name) {
+      return hasOwn(vars, name) ? String(vars[name]) : match;
+    });
   }
 
   function send(message) {
@@ -440,21 +523,21 @@
     var counts = snapshot && isObject(snapshot.counts) ? snapshot.counts : null;
     var items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
     if (!counts) {
-      return items.length + ' 项';
+      return t('summaryItems', { count: items.length });
     }
     var parts = [];
     var active = (counts.working || 0) + (counts.blocked || 0) + (counts.waiting || 0);
     if (active > 0) {
-      parts.push('进行中 ' + active);
+      parts.push(t('summaryActive', { count: active }));
     }
     if ((counts.needsYou || 0) > 0) {
-      parts.push('需要你 ' + counts.needsYou);
+      parts.push(t('summaryNeeds', { count: counts.needsYou }));
     }
     if ((counts.unreadDone || 0) > 0) {
-      parts.push('未读完成 ' + counts.unreadDone);
+      parts.push(t('summaryUnread', { count: counts.unreadDone }));
     }
     if (parts.length === 0) {
-      parts.push('共 ' + (counts.total || items.length) + ' 项');
+      parts.push(t('summaryTotal', { count: counts.total || items.length }));
     }
     return parts.join(' · ');
   }
@@ -895,8 +978,8 @@
       var overflow = el('button', 'overflow', atBottom ? '▲' : '+' + remaining);
       overflow.type = 'button';
       var overflowLabel = atBottom
-        ? '已到底部，点击展开全部详情'
-        : '还有 ' + remaining + ' 项，点击展开全部详情';
+        ? t('overflowBottom')
+        : t('overflowMore', { count: remaining });
       overflow.title = overflowLabel;
       overflow.setAttribute('aria-label', overflowLabel);
       overflow.addEventListener('click', function (event) {
@@ -984,7 +1067,7 @@
       metaParts.push(tokens + ' tokens');
     }
     if (typeof item.messageCount === 'number' && isFinite(item.messageCount) && item.messageCount > 0) {
-      metaParts.push(Math.round(item.messageCount) + ' 条消息');
+      metaParts.push(t('messages', { count: Math.round(item.messageCount) }));
     }
     var subtitle = textOr(item.subtitle, '');
     if (subtitle && subtitle !== taskTitle(item)) {
@@ -998,8 +1081,8 @@
     if (isUnreadFinished(item)) {
       var dismissBtn = el('button', 'row-dismiss', '×');
       dismissBtn.type = 'button';
-      dismissBtn.title = '清除此通知';
-      dismissBtn.setAttribute('aria-label', '清除此通知');
+      dismissBtn.title = t('dismissRow');
+      dismissBtn.setAttribute('aria-label', t('dismissRow'));
       dismissBtn.addEventListener('click', function (event) {
         event.stopPropagation();
         dismiss(item.id);
@@ -1037,7 +1120,7 @@
       }
     }
     if (unreadCount > 0) {
-      var clear = el('button', 'clear-all', '全部清除');
+      var clear = el('button', 'clear-all', t('clearAll'));
       clear.type = 'button';
       clear.addEventListener('click', function (event) {
         event.stopPropagation();
@@ -1048,7 +1131,7 @@
     card.appendChild(head);
 
     if (items.length === 0) {
-      card.appendChild(el('div', 'card-empty', '暂无进行中的任务'));
+      card.appendChild(el('div', 'card-empty', t('empty')));
     } else {
       var list = el('div', 'card-list');
       for (var j = 0; j < items.length; j += 1) {
@@ -1058,7 +1141,7 @@
     }
 
     if (!state.monitorBot) {
-      card.appendChild(el('div', 'card-foot', 'Bot 监控已关闭（仅提示，不影响 Agent 任务）'));
+      card.appendChild(el('div', 'card-foot', t('botOff')));
     }
   }
 
@@ -1083,7 +1166,7 @@
 
   function showToast() {
     toastEl.hidden = false;
-    toastEl.textContent = '已完成';
+    toastEl.textContent = t('toastDone');
     if (toastTimer !== null) {
       clearTimeout(toastTimer);
     }
@@ -1195,6 +1278,7 @@
     state.expanded = payload.expanded === true;
     state.monitorBot = payload.monitorBot !== false;
     state.visible = payload.visible === true;
+    state.language = normalizeLanguage(payload.language !== undefined ? payload.language : payload.locale);
     if (typeof payload.receivedAtLocal === 'number' && isFinite(payload.receivedAtLocal)) {
       state.receivedAtLocal = payload.receivedAtLocal;
     }
