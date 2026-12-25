@@ -25,6 +25,7 @@ import {
   type IslandItemView,
   type JumpTarget
 } from './types'
+import { AGENT_BRAND_ALIASES, resolveAgentBrandKey } from './agent-brand'
 import { clipText } from './protocol'
 
 export interface HostClient {
@@ -124,33 +125,11 @@ export interface WorkspaceChangedPayload {
   } | null
 }
 
-const INFER_AGENT_ALIASES: Readonly<Record<string, string>> = Object.freeze(
-  Object.assign(Object.create(null) as Record<string, string>, {
-    claude: 'claude',
-    claudecode: 'claude',
-    openclaude: 'claude',
-    codex: 'codex',
-    openai: 'codex',
-    deepseek: 'deepseek',
-    dsh: 'deepseek',
-    reasonix: 'deepseek',
-    antigravity: 'antigravity',
-    agy: 'antigravity',
-    gemini: 'gemini',
-    cursor: 'cursor',
-    cursoragent: 'cursor',
-    opencode: 'opencode',
-    opencode2: 'opencode',
-    hermes: 'hermes',
-    copilot: 'copilot',
-    kimi: 'kimi',
-    qwen: 'qwen',
-    aider: 'aider',
-    cline: 'cline',
-    kiro: 'kiro',
-    droid: 'droid',
-    devin: 'devin'
-  })
+/** Normalized alias -> canonical brand key, covering every Orca Coding Agent
+ *  (`TuiAgent` + `dsb`) and common aliases. Null-prototype + frozen so names
+ *  like `constructor` / `toString` / `__proto__` never resolve. */
+export const INFER_AGENT_ALIASES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, AGENT_BRAND_ALIASES)
 )
 
 /** Conservative word-boundary inference for Coding Agent names from terminal
@@ -163,17 +142,8 @@ export function inferAgentKind(...values: Array<string | null | undefined>): str
     if (!value) continue
     // A path or directory-like title is never treated as an agent identity.
     if (/[\\/]/.test(value) || /^[a-zA-Z]:/.test(value) || value.startsWith('~')) continue
-    const tokens = value.toLowerCase().split(/[^a-z0-9]+/)
-    for (const token of tokens) {
-      if (!token) continue
-      let canonical = INFER_AGENT_ALIASES[token]
-      if (!canonical) {
-        // Versioned aliases like qwen3 / kimi-k2 tokenise to qwen3 / kimi.
-        const match = /^(opencode|qwen|kimi|claude|codex|gemini|cursor|hermes|copilot)(\d+)$/.exec(token)
-        if (match) canonical = INFER_AGENT_ALIASES[match[1]]
-      }
-      if (canonical) return canonical
-    }
+    const canonical = resolveAgentBrandKey(value)
+    if (canonical) return canonical
   }
   return undefined
 }
@@ -395,7 +365,8 @@ export class AgentTracker {
   private readonly workspaceAliases = new Map<string, string>()
   /** Latest `agent.listSessions` index used by event-time agent inference. */
   private sessionsById = new Map<string, SessionRow>()
-  private readonly agentBackfillQueued = new Set<string>()
+  private readonly agentBackfillInFlight = new Set<string>()
+  private readonly agentBackfillDirty = new Set<string>()
   private focusedWorkspaceId: string | null = null
   private initialized = false
 
@@ -643,19 +614,38 @@ export class AgentTracker {
 
   /** Schedules one debounced read-only `agents.list({ workspaceId })` backfill
    *  for event-only entries that still lack an agent name. Never blocks the
-   *  event loop and never throws; failures are logged quietly. */
+   *  event loop and never throws; failures are logged quietly. If another
+   *  backfill need arrives while a request is in flight, a `dirty` flag makes
+   *  the in-flight request run one coalesced follow-up round instead of
+   *  dropping the newer entries. */
   private scheduleAgentBackfill(workspaceId: string): void {
     if (!this.host.has('agents.list')) return
-    if (this.agentBackfillQueued.has(workspaceId)) return
-    this.agentBackfillQueued.add(workspaceId)
-    void Promise.resolve()
-      .then(() => this.backfillWorkspaceAgents(workspaceId))
-      .catch((error) => {
-        this.log(`agents.list 回填失败：${describeError(error)}`)
-      })
-      .finally(() => {
-        this.agentBackfillQueued.delete(workspaceId)
-      })
+    if (this.agentBackfillInFlight.has(workspaceId)) {
+      this.agentBackfillDirty.add(workspaceId)
+      return
+    }
+    this.agentBackfillInFlight.add(workspaceId)
+    void Promise.resolve().then(() => this.drainAgentBackfill(workspaceId))
+  }
+
+  private async drainAgentBackfill(workspaceId: string): Promise<void> {
+    try {
+      let firstRound = true
+      for (;;) {
+        // Keep a dirty mark that arrived before this round started (or while
+        // the previous request was in flight) so one follow-up round runs.
+        if (!firstRound) this.agentBackfillDirty.delete(workspaceId)
+        firstRound = false
+        try {
+          await this.backfillWorkspaceAgents(workspaceId)
+        } catch (error) {
+          this.log(`agents.list 回填失败：${describeError(error)}`)
+        }
+        if (!this.agentBackfillDirty.has(workspaceId)) break
+      }
+    } finally {
+      this.agentBackfillInFlight.delete(workspaceId)
+    }
   }
 
   private async backfillWorkspaceAgents(workspaceId: string): Promise<void> {
@@ -765,10 +755,17 @@ export class AgentTracker {
       }
       if (workspace?.path) entry.workspacePath = workspace.path
       if (payload.terminalId) {
+        const previousTerminalId = entry.terminalId
         entry.terminalId = payload.terminalId
         // Pane-only events may have created a workspace fallback target before
-        // the terminal id arrived; upgrade it to the real terminal target.
-        if (!entry.target || entry.target.type === 'workspace') {
+        // the terminal id arrived; upgrade it to the real terminal target. If
+        // the terminal id changes later, refresh the terminal target as well
+        // while preserving other target kinds (e.g. bot_chat).
+        const targetIsStaleTerminal =
+          entry.target?.type === 'terminal' &&
+          (entry.target.terminalId !== payload.terminalId ||
+            previousTerminalId !== payload.terminalId)
+        if (!entry.target || entry.target.type === 'workspace' || targetIsStaleTerminal) {
           entry.target = this.targetFor(entry.workspaceId, payload.terminalId)
         }
       }

@@ -23,6 +23,7 @@ import {
 } from '../src/main'
 import { PANEL_REQUEST_NAMES, PANEL_STATE_EVENT } from '../src/panel-contract'
 import type { BotAvatarRecord, BotAvatarSnapshot } from '../src/bot-avatar'
+import { AGENT_BRAND_PNG_DATA_URIS } from '../src/agent-brand-icons.generated'
 import { MAX_LINE_BYTES, decodeHelperLine, decodeWorkerLine } from '../src/protocol'
 import type {
   HelperPlatform,
@@ -223,7 +224,7 @@ async function boot(
 }
 
 function placeholderManifest(): RuntimeOverrides['manifest'] {
-  return { '0.1.0': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } }
+  return { '0.1.1': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } }
 }
 
 async function requestState(mock: MockOrca): Promise<IslandStateView> {
@@ -970,7 +971,7 @@ describe('helper integration (custom binary path)', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.1.0')
+      child.sendReady('win32-x64', '0.1.1')
     })
   }
 
@@ -1180,7 +1181,7 @@ describe('helper integration (custom binary path)', () => {
     await waitFor(() => runtime.getState().items[0].unread === false)
 
     // ready / error messages are logged and forwarded without breaking anything.
-    child.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion: '0.1.0', platform: 'win32-x64' })}\n`)
+    child.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion: '0.1.1', platform: 'win32-x64' })}\n`)
     child.emitStdout(`${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: false })}\n`)
     await waitFor(() => mock.logs.some((line) => line.includes('Helper 报告错误：draw_failed')))
     expect(runtime.getState().helper.running).toBe(true)
@@ -1289,7 +1290,7 @@ describe('settings change listener', () => {
     const mock = createMockOrca()
     addSnapshotHost(mock)
     const cli = createFakeCli()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const runtime = await boot(mock, cli, { spawn: spawn.spawn })
 
     mock.settingsStore.visibility = 'always'
@@ -1318,7 +1319,7 @@ describe('settings change listener', () => {
     await writeFile(custom, Buffer.from('helper bytes'))
     const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     await mock.request('island.helper.download')
     expect(runtime.getState().helper.running).toBe(true)
@@ -1342,7 +1343,7 @@ describe('settings change listener', () => {
         child.autoExitOnStdinEnd = false
         child.autoExitOnKill = false
       }
-      child.sendReady('win32-x64', '0.1.0')
+      child.sendReady('win32-x64', '0.1.1')
     })
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     await mock.request('island.helper.download')
@@ -1379,7 +1380,7 @@ describe('storage persistence', () => {
       storage: { [VISIBLE_STORAGE_KEY]: false, [HELPER_ENABLED_STORAGE_KEY]: true }
     })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     const state = runtime.getState()
     expect(state.islandVisible).toBe(false)
@@ -1406,7 +1407,7 @@ describe('storage persistence', () => {
       }
     })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     expect(runtime.getState().helper.running).toBe(true)
     expect(spawn.records).toHaveLength(1)
@@ -1440,7 +1441,7 @@ describe('free drag position, island scale and Bot avatars', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.1.0')
+      child.sendReady('win32-x64', '0.1.1')
     })
   }
 
@@ -2041,6 +2042,114 @@ describe('AgentTracker Bot enrichment and first-frame avatar index', () => {
     expect(mock.host.callsOf('terminal.focus')).toEqual([])
   })
 
+  it('enriches agent rows without Bot avatars with embedded PNG brand icons and sends only referenced brand data URIs', async () => {
+    const helperFile = path.join(tempRoot, 'brand-helper.exe')
+    await writeFile(helperFile, Buffer.from('brand helper'))
+    if (process.platform !== 'win32') await chmod(helperFile, 0o755)
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const { snapshot } = baseSnapshot(botsRoot)
+    const workspaces = [
+      workspaceRow('w-brand', 'brand-ws', path.join(tempRoot, 'brand-work')),
+      workspaceRow('w-bot', 'alpha', path.join(botsRoot, 'alpha')),
+      workspaceRow('w-emoji', 'CICD', path.join(botsRoot, 'cicd'))
+    ]
+    const row = (terminalId: string, agent: string): Record<string, unknown> => ({
+      terminalId,
+      title: `Terminal ${terminalId}`,
+      agent,
+      state: 'working',
+      stateStartedAt: clock.t - 1000,
+      sessionId: null,
+      task: null
+    })
+    const agents = {
+      'w-brand': [
+        row('t-antigravity', 'Antigravity'),
+        row('t-hermes', 'hermes'),
+        row('t-deepseek', 'DeepSeek'),
+        row('t-codex', 'codex'),
+        row('t-claude', 'Claude Code')
+      ],
+      'w-bot': [row('t-bot', 'antigravity')],
+      'w-emoji': [row('t-emoji', 'hermes')]
+    }
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: helperFile },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock, { workspaces, agents, sessions: [] })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        return snapshot
+      }
+    }
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn, avatarResolver })
+    await waitFor(() => runtime.getState().items.length === 7)
+    const state = runtime.getState()
+    const byId = new Map(state.items.map((item) => [item.id, item]))
+    expect(byId.get('agent:w-brand:t-antigravity')).toMatchObject({ avatarKey: 'brand:antigravity' })
+    expect(byId.get('agent:w-brand:t-antigravity')?.avatarBg).toBeUndefined()
+    expect(byId.get('agent:w-brand:t-hermes')).toMatchObject({
+      avatarKey: 'brand:hermes',
+      avatarBg: '#f8fafc'
+    })
+    expect(byId.get('agent:w-brand:t-deepseek')).toMatchObject({ avatarKey: 'brand:dsh' })
+    expect(byId.get('agent:w-brand:t-deepseek')?.avatarBg).toBeUndefined()
+    expect(byId.get('agent:w-brand:t-codex')?.avatarKey).toBeUndefined()
+    expect(byId.get('agent:w-brand:t-claude')?.avatarKey).toBeUndefined()
+    // An existing Bot avatar/emoji always wins over the agent brand fallback.
+    expect(byId.get('agent:w-bot:t-bot')).toMatchObject({
+      avatarKey: 'mascot:A1',
+      avatarBg: '#112233'
+    })
+    expect(byId.get('agent:w-emoji:t-emoji')).toMatchObject({ avatarEmoji: '🤖' })
+    expect(byId.get('agent:w-emoji:t-emoji')?.avatarKey).toBeUndefined()
+
+    expect(state.avatars).toEqual({
+      'brand:antigravity': AGENT_BRAND_PNG_DATA_URIS.antigravity,
+      'brand:dsh': AGENT_BRAND_PNG_DATA_URIS.dsh,
+      'brand:hermes': AGENT_BRAND_PNG_DATA_URIS.hermes,
+      'mascot:A1': PNG_URI_A
+    })
+    expect(state.avatars).not.toHaveProperty('brand:claude')
+    expect(state.avatars).not.toHaveProperty('brand:codex')
+
+    const child = spawn.records[0].child
+    await waitFor(() => {
+      const lines = child.stdinChunks
+        .join('')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      const avatarKeys = lines.filter((msg) => msg.type === 'avatar').map((msg) => msg.key)
+      return ['brand:antigravity', 'brand:dsh', 'brand:hermes', 'mascot:A1'].every((key) =>
+        avatarKeys.includes(key)
+      )
+    })
+    const lines = child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    const avatarLines = lines.filter((msg) => msg.type === 'avatar')
+    expect(avatarLines).toEqual(
+      expect.arrayContaining([
+        { type: 'avatar', key: 'brand:antigravity', dataUri: AGENT_BRAND_PNG_DATA_URIS.antigravity },
+        { type: 'avatar', key: 'brand:dsh', dataUri: AGENT_BRAND_PNG_DATA_URIS.dsh },
+        { type: 'avatar', key: 'brand:hermes', dataUri: AGENT_BRAND_PNG_DATA_URIS.hermes },
+        { type: 'avatar', key: 'mascot:A1', dataUri: PNG_URI_A }
+      ])
+    )
+    expect(avatarLines).toHaveLength(4)
+    for (const msg of avatarLines) {
+      expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
+    }
+    for (const msg of lines.filter((m) => m.type === 'snapshot')) {
+      expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
+    }
+  })
+
   it('refreshes the local avatar index before the first frame even with Bot monitor disabled', async () => {
     const botsRoot = path.join(tempRoot, '.orca', 'bots')
     const { snapshot } = baseSnapshot(botsRoot)
@@ -2311,7 +2420,7 @@ describe('bottom dock edge and dock_moved settings echo', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.1.0')
+      child.sendReady('win32-x64', '0.1.1')
     })
   }
 
@@ -2423,7 +2532,7 @@ describe('panel push dedupe and stable state signature', () => {
   const PNG_URI_B = `data:image/png;base64,${PNG_B.toString('base64')}`
 
   function readySpawn() {
-    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
   }
 
   async function createCustomHelper(): Promise<string> {
